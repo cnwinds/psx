@@ -4,7 +4,7 @@ import {runInNewContext} from 'node:vm';
 import {test} from 'node:test';
 import {catalogPayloadUrl, firmwareMatches, githubReleaseUrl, loadGithubRelease, parsePayloadMap, payloadStoreUrl, savePayloadToHost, searchCatalog} from './src/catalog.js';
 import {addCatalogEntry, addExtra, commitVersionUpdates, itemById, listedReleaseItems, loadPlan, planReleaseUpdate, planVersionUpdates, removeFromPlan, resetPlan, searchWithPinned} from './src/elfplan.js';
-import {elfldrGetRequest, elfldrPortOpen, initializePayloadSender, payloadFetchUrl, payloadUrlForItem, runAutoChain} from './src/payload_loader.js';
+import { elfldrGetRequest, elfldrPortOpen, initializePayloadSender, payloadFetchUrl, payloadUrlForItem, primeElfFetchHost, runAutoChain } from "./src/payload_loader.js";
 
 test('PS5 启动：仅认浏览器 UA，不凭端口分支，一律进入可点击提权', async () => {
   const file = readFileSync(new URL('./src/site.js', import.meta.url), 'utf8');
@@ -66,14 +66,25 @@ test('发送链按勾选顺序运行，首个 ELF 失败即停止且按钮恢复
   };
   initializePayloadSender({}, {});
   await runAutoChain();
-  assert.equal(requested.filter(url => url.startsWith('payloads/')).length, 0);
+  assert.equal(requested.filter((url) => String(url).includes('payloads/kstuff.elf')).length, 1);
+  assert.equal(requested.filter((url) => String(url).includes('payloads/')).length, 1);
   assert.equal(button.disabled, false);
 });
 
-test('本站 ELF 地址：内网 HTTPS 改走 80，公网 HTTPS 保持不变', () => {
+test('本站 ELF 地址：内网 HTTPS 改走 80，公网 HTTPS 保持不变', async () => {
   assert.equal(
     payloadFetchUrl('kstuff.elf', 'https://manuals.playstation.net/'),
     'http://manuals.playstation.net/payloads/kstuff.elf',
+  );
+  await primeElfFetchHost('https://manuals.playstation.net/');
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ host_ip: '192.168.1.250', http_port: 80 }),
+  });
+  await primeElfFetchHost('https://manuals.playstation.net/');
+  assert.equal(
+    payloadFetchUrl('kstuff.elf', 'https://manuals.playstation.net/'),
+    'http://192.168.1.250/payloads/kstuff.elf',
   );
   assert.equal(
     payloadFetchUrl('panplay.elf', 'https://192.168.1.250/index.html'),
@@ -89,7 +100,7 @@ test('本站 ELF 地址：内网 HTTPS 改走 80，公网 HTTPS 保持不变', (
   );
   assert.equal(
     payloadFetchUrl('library/etaHEN.elf', 'https://manuals.playstation.net/'),
-    'http://manuals.playstation.net/payloads/library/etaHEN.elf',
+    'http://192.168.1.250/payloads/library/etaHEN.elf',
   );
   assert.throws(() => payloadFetchUrl('library/../kstuff.elf'));
   assert.throws(() => payloadFetchUrl('library/a/b.elf'));
@@ -188,7 +199,7 @@ test('提权主流程与 Relapse 的 run() 顺序一致', () => {
   const kernelAt = mainFn.indexOf('runKernelExploit');
   assert.ok(probeAt > 0 && kernelAt > probeAt, '9021 探测必须在内核利用之前');
   assert.doesNotMatch(site, /jb-retry|textarea|autorun-opt|!payloadPanelReady && act/);
-  const ready = site.slice(site.indexOf('function enterReady'), site.indexOf('function startMatrixRain'));
+  const ready = site.slice(site.indexOf('function enterReady'), site.indexOf('function boot'));
   assert.match(ready, /id="jb-start"/);
   assert.match(ready, /if \(rejection\)/);
 });
@@ -342,7 +353,7 @@ test('目录只解析数据，加入的 ELF 下载到本站后再加载', () => 
   assert.throws(() => catalogPayloadUrl('../x.elf'));
   assert.equal(
     payloadUrlForItem({file: 'etaHEN.elf', extra: true, library: true}, 'https://manuals.playstation.net/'),
-    'http://manuals.playstation.net/payloads/library/etaHEN.elf',
+    'http://192.168.1.250/payloads/library/etaHEN.elf',
   );
   assert.equal(
     payloadUrlForItem({file: 'kstuff.elf'}, 'https://user.github.io/psx/'),
@@ -350,14 +361,14 @@ test('目录只解析数据，加入的 ELF 下载到本站后再加载', () => 
   );
   assert.equal(
     payloadStoreUrl('kstuff-lite.elf', 'kstuff.elf', true, 'https://user.github.io/psx/'),
-    'https://user.github.io/psx/api/payload/fetch?file=kstuff-lite.elf&save=kstuff.elf&refresh=1',
+    'https://user.github.io/psx/api/payload/fetch?file=kstuff-lite.elf&save=kstuff.elf&refresh=1&async=1',
   );
 
   const site = readFileSync(new URL('./src/site.js', import.meta.url), 'utf8');
   const loader = readFileSync(new URL('./src/payload_loader.js', import.meta.url), 'utf8');
   assert.doesNotMatch(site, /new Function|\beval\s*\(/);
   assert.doesNotMatch(site, /catalogPayloadUrl/);
-  assert.doesNotMatch(loader, /catalogPayloadUrl/);
+  assert.match(loader, /loadIntoMemory|sendRawToElfldr/);
   assert.match(site, /data-act="add"/);
   assert.match(site, /savePayloadToHost/);
   const startSh = readFileSync(new URL('./selfhost/start.sh', import.meta.url), 'utf8');
@@ -598,10 +609,11 @@ test('一键更新把新版本下载到本站 library', async () => {
       tag: 'v0.16.4', version: '0.16.4', assets: [{name: 'panplay-v0.16.4-ps5.elf'}],
     }), null);
     const newer = planReleaseUpdate('panplay', {
-      tag: 'v0.17.0', version: 'v0.17.0', assets: [{name: 'panplay-v0.17.0-ps5.elf'}],
+      tag: 'v0.17.0', version: 'v0.17.0', assets: [{name: 'panplay-v0.17.0-ps5.elf', size: 6838240}],
     });
     assert.equal(newer.to, '0.17.0');
     assert.equal(newer.saveAs, 'panplay.elf');
+    assert.equal(newer.remoteSize, 6838240);
     assert.equal(newer.asset, 'panplay-v0.17.0-ps5.elf');
     assert.equal(newer.repo, 'cnwinds/pan-play');
     assert.equal(newer.revert, false);
@@ -660,11 +672,20 @@ test('一键更新把新版本下载到本站 library', async () => {
     assert.equal(itemById('kstuff').library, undefined);
     let seen = '';
     const stored = await savePayloadToHost('kstuff-lite.elf', 'kstuff.elf', true, async (url) => {
+      if (url.includes('/api/payload/job')) {
+        return {ok: true, json: async () => ({status: 'done', file: 'library/kstuff.elf', size: 4})};
+      }
       seen = url;
-      return {ok: true, json: async () => ({file: 'library/kstuff.elf', size: 4})};
+      return {ok: true, status: 202, json: async () => ({job: 'abc123456789abcd'})};
     }, 'https://manuals.playstation.net/psx/index.html');
-    assert.equal(seen, 'https://manuals.playstation.net/psx/api/payload/fetch?file=kstuff-lite.elf&save=kstuff.elf&refresh=1');
+    assert.equal(seen, 'https://manuals.playstation.net/psx/api/payload/fetch?file=kstuff-lite.elf&save=kstuff.elf&refresh=1&async=1');
     assert.equal(stored.file, 'library/kstuff.elf');
+    await assert.rejects(() => savePayloadToHost('kstuff-lite.elf', 'kstuff.elf', true, async (url) => {
+      if (url.includes('/api/payload/job')) {
+        return {ok: false, json: async () => ({status: 'error', error: '无法保存到本站'})};
+      }
+      return {ok: true, status: 202, json: async () => ({job: 'deadbeefdeadbeef'})};
+    }, 'http://127.0.0.1/'));
     await assert.rejects(() => savePayloadToHost('etaHEN.elf', '', false, async () => ({
       ok: false,
       json: async () => ({}),

@@ -30,7 +30,7 @@ PS5 浏览器打开本页
 
 **默认一键加载顺序**：`kstuff → ftpsrv → panplay`（panplay 固定最后）。elfldr 由提权链路拉起，不在这个列表里。ShadowMountPlus、websrv 仍在 `payloads/`，需要时从搜索加入。
 
-**从目录加入：**幕二搜索框读取同源 `payloads/payload_map.js`。自建主机能联网时回源 <http://45.56.67.85/payloads/payload_map.js>，失败用仓库快照；GitHub Pages 使用快照。kstuff、ftpsrv、panplay 会混在搜索结果里，删掉后可以再加回来，用的是本站已有的文件。「加入」其他 ELF 时，本站把文件下载到 `payloads/library/`（容器里是 `ps5-library` 卷）。之后 elfldr 只从本站加载。「更新版本」按 GitHub 仓库对照目录，有新版本就把文件写进 `payloads/library/` 再改列表上的版本号。列表里还有 panplay 时，另向 GitHub 原站查 `cnwinds/pan-play` 的最新发行版，有新版本同样写入 `payloads/library/panplay.elf`。GitHub Pages 没有保存接口，只能加载仓库里自带的这三个。
+**从目录加入：**幕二搜索框读取同源 `payloads/payload_map.js`。自建主机能联网时回源 <http://45.56.67.85/payloads/payload_map.js>，失败用仓库快照；GitHub Pages 使用快照。kstuff、ftpsrv、panplay 会混在搜索结果里，删掉后可以再加回来，用的是本站已有的文件。「加入」其他 ELF 时，本站把文件下载到 `payloads/library/`（容器里是 `ps5-library` 卷）。之后 elfldr 只从本站加载。「更新版本」以本站 `library/` 旁 manifest（`.psx-installed.json`）为准：远端有新版本且**服务器还没有**时才下载；服务器已是目标版本、只是浏览器里版本号旧，则**只同步 localStorage**（打开页面时也会先拉一次 manifest 对齐显示）。GitHub Pages 没有保存接口，只能加载仓库里自带的这三个。
 
 **更新 panplay**：`python scripts/sync_panplay.py --readme`
 
@@ -47,7 +47,7 @@ python scripts/sync_payloads.py --sync
 
 1. 用 GitHub Pages 或局域网托管本仓库（见下），PS5 浏览器打开 `index.html`。
 2. 页面分两幕：**幕一「破解」**在 PS5 且固件可用时显示「开始提权」。点击后先做 WebKit，再连一次 `127.0.0.1:9021`。已经在监听就直接进入加载；没通才走与 [Relapse-Exploit](https://github.com/ntfargo/Relapse-Exploit) 相同的内核链，拉起 elfldr。刷新页面后 elfldr 还在时，再点同一按钮会走前一条。
-3. 提权前即可在幕二调整顺序、勾选，或搜索并把 ELF 存进本站，选择记在本机。日志出现 `elfldr is listening on port 9021` 后，幕二出现「一键加载」。点击后按勾选顺序加载（默认 `kstuff → ftpsrv → panplay`）。elfldr 只从本站下载，浏览器不读取 ELF。
+3. 提权前即可在幕二调整顺序、勾选，或搜索并把 ELF 存进本站，选择记在本机。日志出现 `elfldr is listening on port 9021` 后，幕二出现「一键加载」。点击后按勾选顺序加载（默认 `kstuff → ftpsrv → panplay`）。页面用同源 fetch 读 ELF，经 ROP 直写 `127.0.0.1:9021`（不再让 elfldr 自己拉 HTTP URL）。
 4. 默认链跑完后 FTP 连 `<PS5 IP>:2121` 传文件，浏览器打开 `http://<PS5 IP>:8734` 使用盘游。ShadowMountPlus、websrv 从搜索加入后再用。
 
 ### 方式二：PC 手动发送

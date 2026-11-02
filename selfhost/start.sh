@@ -22,11 +22,32 @@ fi
 # payload_map.js 能连上目录站就回源，失败则用仓库快照。页面只请求同源地址。
 # 加入的 ELF 写到 /srv/payload-library，经 /payloads/library/ 给 elfldr 下载。
 cat > /etc/nginx/psx-site.conf <<'EOF'
+location = /api/host {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+}
 location = /api/payload/release {
     proxy_pass http://127.0.0.1:8765;
     proxy_connect_timeout 5s;
     proxy_read_timeout 60s;
     proxy_send_timeout 60s;
+}
+location = /api/payload/installed {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+}
+location = /api/payload/ack {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+}
+location = /api/payload/job {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 10s;
+    proxy_send_timeout 10s;
 }
 location = /api/payload/fetch {
     proxy_pass http://127.0.0.1:8765;
@@ -34,10 +55,19 @@ location = /api/payload/fetch {
     proxy_read_timeout 60s;
     proxy_send_timeout 60s;
 }
-location /payloads/library/ {
+location ^~ /payloads/library/ {
     alias /srv/payload-library/;
     default_type application/octet-stream;
+    gzip off;
     add_header Cache-Control no-store;
+    try_files $uri =404;
+}
+location ^~ /payloads/ {
+    root /srv/www;
+    default_type application/octet-stream;
+    gzip off;
+    add_header Cache-Control no-store;
+    try_files $uri =404;
 }
 location = /payloads/payload_map.js {
     proxy_pass http://45.56.67.85/payloads/payload_map.js;
@@ -69,6 +99,11 @@ server {
 EOF
 
 mkdir -p /srv/payload-library
+if [ -z "${PSX_HOST_IP:-}" ]; then
+  PSX_HOST_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')"
+fi
+export PSX_HOST_IP="${PSX_HOST_IP:-192.168.1.250}"
+export PSX_HTTP_PORT="${PSX_HTTP_PORT:-80}"
 if [ -f /srv/www/scripts/payload_store.py ]; then
     python3 /srv/www/scripts/payload_store.py --bind 127.0.0.1:8765 --root /srv/payload-library &
     echo "ps5-host: payload library on 127.0.0.1:8765"

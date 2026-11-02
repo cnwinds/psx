@@ -54,8 +54,12 @@ const UPDATE_KEY = "psx.elfupdate.v1";
 const SEARCH_LIMIT = 8;
 const FILE_NAME = /^[A-Za-z0-9._-]+\.(elf|bin)$/i;
 
-function normalizeVer(ver) {
+export function normalizeVer(ver) {
   return String(ver || "").trim().replace(/^[vV]/, "");
+}
+
+export function versionEquals(a, b) {
+  return normalizeVer(a) === normalizeVer(b);
 }
 
 function repoOf(url) {
@@ -106,8 +110,33 @@ function withVersion(item) {
   return Object.assign({}, item, { ver: upd.ver, library: true });
 }
 
-/** 对照目录，算出要换版本的内置项。不写本地记录，也不下载。 */
-export function planVersionUpdates(catalog) {
+/** 把本站 manifest 里的版本号同步进浏览器（服务器为准，不下载）。 */
+export function syncClientVersionsFromServer(installed) {
+  const applied = [];
+  for (const item of ELF_ITEMS) {
+    if (item.extra) continue;
+    const row = installed && installed[item.file];
+    const serverVer = row && row.ver ? normalizeVer(row.ver) : "";
+    if (!serverVer) continue;
+    const current = withVersion(item);
+    if (versionEquals(current.ver, serverVer)) continue;
+    const change = {
+      id: item.id,
+      name: item.name,
+      from: current.ver,
+      to: serverVer,
+      saveAs: item.file,
+      syncOnly: true,
+      revert: versionEquals(serverVer, item.ver),
+    };
+    commitVersionUpdates([change]);
+    applied.push(change);
+  }
+  return applied;
+}
+
+/** 对照目录，算出要换版本的内置项。installed 为本站 manifest（有则优先于浏览器里的旧版本号）。 */
+export function planVersionUpdates(catalog, installed) {
   const changes = [];
   for (const item of ELF_ITEMS) {
     if (item.release) continue;
@@ -115,8 +144,24 @@ export function planVersionUpdates(catalog) {
     if (!hit || !FILE_NAME.test(hit.file || "")) continue;
     const remoteVer = normalizeVer(hit.ver);
     if (!remoteVer) continue;
+    const serverVer = normalizeVer(installed && installed[item.file] && installed[item.file].ver);
     const current = withVersion(item);
-    if (remoteVer === normalizeVer(current.ver)) continue;
+    const clientVer = normalizeVer(current.ver);
+    if (remoteVer === clientVer && (!serverVer || remoteVer === serverVer)) continue;
+    if (serverVer && remoteVer === serverVer) {
+      if (remoteVer === clientVer) continue;
+      changes.push({
+        id: item.id,
+        name: item.name,
+        from: current.ver,
+        to: remoteVer,
+        remoteFile: hit.file,
+        saveAs: item.file,
+        syncOnly: true,
+        revert: remoteVer === normalizeVer(item.ver),
+      });
+      continue;
+    }
     changes.push({
       id: item.id,
       name: item.name,
@@ -124,6 +169,7 @@ export function planVersionUpdates(catalog) {
       to: remoteVer,
       remoteFile: hit.file,
       saveAs: item.file,
+      syncOnly: false,
       revert: remoteVer === normalizeVer(item.ver),
     });
   }
@@ -145,7 +191,7 @@ export function listedReleaseItems(order) {
  * 对照一次 GitHub latest。版本相同返回 null。
  * 版本不同但附件对不上文件名时返回 {missing:true}，调用方不要下载。
  */
-export function planReleaseUpdate(id, release) {
+export function planReleaseUpdate(id, release, installed) {
   const builtin = ELF_ITEMS.find((item) => item.id === id);
   if (!builtin || !builtin.release || !release) return null;
   const tag = String(release.tag || "");
@@ -153,13 +199,37 @@ export function planReleaseUpdate(id, release) {
   if (!version || !/^v?[A-Za-z0-9._-]+$/.test(tag)) return null;
   const asset = String(builtin.release.asset || "").split("{tag}").join(tag);
   if (!FILE_NAME.test(asset)) return null;
+  const serverVer = normalizeVer(installed && installed[builtin.file] && installed[builtin.file].ver);
   const current = withVersion(builtin);
-  if (version === normalizeVer(current.ver)) return null;
+  const clientVer = normalizeVer(current.ver);
+  if (version === clientVer && (!serverVer || version === serverVer)) return null;
   const names = [];
   for (const item of release.assets || []) {
     if (item && typeof item.name === "string") names.push(item.name);
   }
   if (names.indexOf(asset) < 0) return { id: builtin.id, name: builtin.name, missing: true };
+  let remoteSize = 0;
+  for (const item of release.assets || []) {
+    if (item && item.name === asset) {
+      remoteSize = Number(item.size) || 0;
+      break;
+    }
+  }
+  if (serverVer && version === serverVer) {
+    return {
+      id: builtin.id,
+      name: builtin.name,
+      from: current.ver,
+      to: version,
+      repo: builtin.release.repo,
+      tag,
+      asset,
+      saveAs: builtin.file,
+      remoteSize,
+      syncOnly: true,
+      revert: version === normalizeVer(builtin.ver),
+    };
+  }
   return {
     id: builtin.id,
     name: builtin.name,
@@ -169,6 +239,8 @@ export function planReleaseUpdate(id, release) {
     tag,
     asset,
     saveAs: builtin.file,
+    remoteSize,
+    syncOnly: false,
     revert: version === normalizeVer(builtin.ver),
   };
 }

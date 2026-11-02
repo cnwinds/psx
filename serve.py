@@ -55,7 +55,7 @@ CERT = os.path.join(ROOT, "certs", "cert.pem")
 KEY = os.path.join(ROOT, "certs", "key.pem")
 LIBRARY_DIR = os.path.join(ROOT, "payloads", "library")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from payload_store import latest_release, save_catalog_payload, save_github_release
+from payload_store import latest_release, serve_payload_ack, serve_payload_fetch, serve_payload_installed, serve_payload_job
 
 
 def out(message):
@@ -514,18 +514,65 @@ class SiteHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if route.path == "/api/host":
+            self._api_host()
+            return
         if route.path == "/api/jbstate":
             self._api_jbstate(parse_qs(route.query))
             return
+        if route.path.startswith("/payloads/") and route.path != "/payloads/payload_map.js":
+            if self._serve_payload_bytes(route.path):
+                return
         if route.path == "/api/payload/release":
             self._api_payload_release(parse_qs(route.query))
             return
         if route.path == "/api/payload/fetch":
             self._api_payload_fetch(parse_qs(route.query))
             return
+        if route.path == "/api/payload/job":
+            self._api_payload_job(parse_qs(route.query))
+            return
+        if route.path == "/api/payload/installed":
+            self._api_payload_installed()
+            return
+        if route.path == "/api/payload/ack":
+            self._api_payload_ack(parse_qs(route.query))
+            return
         if route.path == "/payloads/payload_map.js" and self._proxy_payload_map():
             return
         super().do_GET()
+
+    def _api_host(self):
+        primary = detect_lan_ip()
+        self._send_json(200, {
+            "host_ip": primary,
+            "http_port": HTTP_PORT,
+        })
+
+    def _serve_payload_bytes(self, url_path):
+        """elfldr 的 HTTP 客户端需要明确的 Content-Length，且不要用 SPA 回退页冒充 ELF。"""
+        rel = url_path.lstrip("/").replace("/", os.sep)
+        root_payloads = os.path.realpath(os.path.join(ROOT, "payloads"))
+        fs_path = os.path.realpath(os.path.join(ROOT, rel))
+        if fs_path != root_payloads and not fs_path.startswith(root_payloads + os.sep):
+            return False
+        if not os.path.isfile(fs_path):
+            self.send_error(404, "payload missing")
+            return True
+        size = os.path.getsize(fs_path)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with open(fs_path, "rb") as fp:
+            while True:
+                chunk = fp.read(1024 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        return True
 
     def _api_payload_release(self, qs):
         repo = (qs.get("repo") or [""])[0]
@@ -541,24 +588,27 @@ class SiteHandler(SimpleHTTPRequestHandler):
         self._send_json(200, info)
 
     def _api_payload_fetch(self, qs):
-        remote = (qs.get("file") or [""])[0]
-        save = (qs.get("save") or [None])[0] or None
-        refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
-        repo = (qs.get("repo") or [""])[0]
-        tag = (qs.get("tag") or [""])[0]
-        try:
-            if repo:
-                name, size = save_github_release(LIBRARY_DIR, repo, tag, remote, save, refresh)
-            else:
-                name, size = save_catalog_payload(LIBRARY_DIR, remote, save, refresh)
-        except ValueError as error:
-            self._send_json(400, {"error": str(error)})
-            return
-        except Exception as error:
-            out(f"[payload] 保存失败 {remote}: {error}")
-            self._send_json(502, {"error": "无法保存到本站"})
-            return
-        self._send_json(200, {"file": "library/" + name, "size": size})
+        async_mode = (qs.get("async") or ["0"])[0] in ("1", "true", "yes")
+        code, payload = serve_payload_fetch(LIBRARY_DIR, qs, async_mode)
+        if code == 502 and "error" in payload:
+            out(f"[payload] 保存失败: {payload.get('error')}")
+        self._send_json(code, payload)
+
+    def _api_payload_job(self, qs):
+        code, payload = serve_payload_job((qs.get("id") or [""])[0])
+        self._send_json(code, payload)
+
+    def _api_payload_installed(self):
+        code, payload = serve_payload_installed(LIBRARY_DIR)
+        self._send_json(code, payload)
+
+    def _api_payload_ack(self, qs):
+        code, payload = serve_payload_ack(
+            LIBRARY_DIR,
+            (qs.get("save") or [""])[0],
+            (qs.get("ver") or [""])[0],
+        )
+        self._send_json(code, payload)
 
     def _proxy_payload_map(self):
         """能连上目录站就回源，失败则交给后面的静态快照。"""

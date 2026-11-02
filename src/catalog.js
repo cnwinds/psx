@@ -7,6 +7,8 @@ export const CATALOG_HOST = "45.56.67.85";
 
 const MAP_HREF = new URL("../payloads/payload_map.js", import.meta.url);
 const FILE_OK = /^[A-Za-z0-9._-]+$/;
+const POLL_MS = 1500;
+const POLL_MAX = 200;
 
 export function catalogPayloadUrl(file) {
   if (!FILE_OK.test(file) || !/\.(elf|bin)$/i.test(file)) throw new Error("非法 payload 文件名");
@@ -83,36 +85,104 @@ export function searchCatalog(items, query, fw) {
 
 const STORE_NAME = /^[A-Za-z0-9._-]+\.(elf|bin)$/i;
 
-/** 本站保存接口。save 仅用于把目录文件写成内置文件名（如 kstuff.elf）。 */
-export function payloadStoreUrl(file, save, refresh, pageHref) {
-  if (!STORE_NAME.test(file || "")) throw new Error("无法保存到本站");
-  if (save && !STORE_NAME.test(save)) throw new Error("无法保存到本站");
-  const href = pageHref || (typeof location !== "undefined" ? location.href : "http://127.0.0.1/");
-  const page = new URL(href);
-  if (!page.pathname.endsWith("/") && !/\.html?$/i.test(page.pathname)) page.pathname += "/";
-  const url = new URL("api/payload/fetch", page);
-  url.search = "";
-  url.searchParams.set("file", file);
-  if (save) url.searchParams.set("save", save);
-  if (refresh) url.searchParams.set("refresh", "1");
-  return url.href;
-}
-
-export async function savePayloadToHost(file, save, refresh, fetchImpl, pageHref) {
-  const doFetch = fetchImpl || fetch;
-  const res = await doFetch(payloadStoreUrl(file, save, refresh, pageHref), { cache: "no-store" });
-  let data = null;
-  try { data = await res.json(); } catch (error) { data = null; }
-  const expect = "library/" + (save || file);
-  if (!res.ok || !data || data.file !== expect) throw new Error("无法保存到本站");
-  return data;
-}
-
 function storePage(pageHref) {
   const href = pageHref || (typeof location !== "undefined" ? location.href : "http://127.0.0.1/");
   const page = new URL(href);
   if (!page.pathname.endsWith("/") && !/\.html?$/i.test(page.pathname)) page.pathname += "/";
   return page;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 本站保存接口。save 仅用于把目录文件写成内置文件名（如 kstuff.elf）。targetVer 写入服务端版本记录。 */
+export function payloadStoreUrl(file, save, refresh, pageHref, targetVer) {
+  if (!STORE_NAME.test(file || "")) throw new Error("无法保存到本站");
+  if (save && !STORE_NAME.test(save)) throw new Error("无法保存到本站");
+  const url = new URL("api/payload/fetch", storePage(pageHref));
+  url.search = "";
+  url.searchParams.set("file", file);
+  if (save) url.searchParams.set("save", save);
+  if (refresh) url.searchParams.set("refresh", "1");
+  if (targetVer) url.searchParams.set("ver", targetVer);
+  url.searchParams.set("async", "1");
+  return url.href;
+}
+
+export function payloadInstalledUrl(pageHref) {
+  return new URL("api/payload/installed", storePage(pageHref)).href;
+}
+
+export function payloadAckUrl(saveAs, ver, pageHref) {
+  const url = new URL("api/payload/ack", storePage(pageHref));
+  url.search = "";
+  url.searchParams.set("save", saveAs);
+  url.searchParams.set("ver", ver);
+  return url.href;
+}
+
+export async function loadInstalledPayloads(fetchImpl, pageHref) {
+  const doFetch = fetchImpl || fetch;
+  const res = await doFetch(payloadInstalledUrl(pageHref), { cache: "no-store" });
+  let data = null;
+  try { data = await res.json(); } catch (error) { data = null; }
+  if (!res.ok || !data || typeof data.files !== "object" || data.files === null) {
+    return {};
+  }
+  return data.files;
+}
+
+export async function libraryFileSize(saveAs, fetchImpl, pageHref) {
+  if (!STORE_NAME.test(saveAs || "")) return null;
+  const url = new URL("payloads/library/" + saveAs, storePage(pageHref));
+  const doFetch = fetchImpl || fetch;
+  const res = await doFetch(url.href, { method: "HEAD", cache: "no-store" });
+  if (!res.ok) return null;
+  const size = Number(res.headers.get("Content-Length"));
+  return Number.isFinite(size) && size > 0 ? size : null;
+}
+
+export async function ackPayloadVersion(saveAs, ver, fetchImpl, pageHref) {
+  const doFetch = fetchImpl || fetch;
+  const res = await doFetch(payloadAckUrl(saveAs, ver, pageHref), { cache: "no-store" });
+  let data = null;
+  try { data = await res.json(); } catch (error) { data = null; }
+  if (!res.ok || !data) throw new Error("无法保存到本站");
+  return data;
+}
+
+export function payloadJobUrl(jobId, pageHref) {
+  const url = new URL("api/payload/job", storePage(pageHref));
+  url.search = "";
+  url.searchParams.set("id", jobId);
+  return url.href;
+}
+
+async function waitPayloadJob(jobId, expect, fetchImpl, pageHref, onProgress) {
+  const doFetch = fetchImpl || fetch;
+  for (let attempt = 0; attempt < POLL_MAX; attempt++) {
+    const res = await doFetch(payloadJobUrl(jobId, pageHref), { cache: "no-store" });
+    let data = null;
+    try { data = await res.json(); } catch (error) { data = null; }
+    if (data && data.status && onProgress) onProgress(data.status);
+    if (res.ok && data && data.status === "done" && data.file === expect) return data;
+    if (!res.ok || (data && data.status === "error")) throw new Error("无法保存到本站");
+    await sleep(POLL_MS);
+  }
+  throw new Error("无法保存到本站");
+}
+
+export async function savePayloadToHost(file, save, refresh, fetchImpl, pageHref, onProgress, targetVer) {
+  const doFetch = fetchImpl || fetch;
+  const res = await doFetch(payloadStoreUrl(file, save, refresh, pageHref, targetVer), { cache: "no-store" });
+  let data = null;
+  try { data = await res.json(); } catch (error) { data = null; }
+  const expect = "library/" + (save || file);
+  if (res.status === 404 || (data && data.error && !data.job)) throw new Error("无法保存到本站");
+  if (data && data.job) return waitPayloadJob(data.job, expect, fetchImpl, pageHref, onProgress);
+  if (!res.ok || !data || data.file !== expect) throw new Error("无法保存到本站");
+  return data;
 }
 
 export function githubReleaseUrl(repo, pageHref) {
@@ -133,7 +203,7 @@ export async function loadGithubRelease(repo, fetchImpl, pageHref) {
   return data;
 }
 
-export async function saveReleaseAsset(repo, tag, file, save, refresh, fetchImpl, pageHref) {
+function releaseFetchUrl(repo, tag, file, save, refresh, pageHref, targetVer) {
   if (!STORE_NAME.test(file || "")) throw new Error("无法保存到本站");
   if (save && !STORE_NAME.test(save)) throw new Error("无法保存到本站");
   const url = new URL("api/payload/fetch", storePage(pageHref));
@@ -143,11 +213,19 @@ export async function saveReleaseAsset(repo, tag, file, save, refresh, fetchImpl
   url.searchParams.set("file", file);
   if (save) url.searchParams.set("save", save);
   if (refresh) url.searchParams.set("refresh", "1");
+  if (targetVer) url.searchParams.set("ver", targetVer);
+  url.searchParams.set("async", "1");
+  return url.href;
+}
+
+export async function saveReleaseAsset(repo, tag, file, save, refresh, fetchImpl, pageHref, onProgress, targetVer) {
   const doFetch = fetchImpl || fetch;
-  const res = await doFetch(url.href, { cache: "no-store" });
+  const res = await doFetch(releaseFetchUrl(repo, tag, file, save, refresh, pageHref, targetVer), { cache: "no-store" });
   let data = null;
   try { data = await res.json(); } catch (error) { data = null; }
   const expect = "library/" + (save || file);
+  if (res.status === 404 || (data && data.error && !data.job)) throw new Error("无法保存到本站");
+  if (data && data.job) return waitPayloadJob(data.job, expect, fetchImpl, pageHref, onProgress);
   if (!res.ok || !data || data.file !== expect) throw new Error("无法保存到本站");
   return data;
 }

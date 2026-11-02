@@ -4,8 +4,8 @@
 // 2. elfldr 就绪后显示「一键加载」，点击再按幕二勾选顺序加载 ELF。
 // 3. 提权前就可以排序、勾选，并从目录查找 ELF。加入时先下载到本站。选择记在本地。
 
-import { loadCatalog, savePayloadToHost, loadGithubRelease, saveReleaseAsset } from "./catalog.js";
-import { loadPlan, savePlan, resetPlan, itemById, formatSize, addCatalogEntry, removeFromPlan, searchWithPinned, planVersionUpdates, commitVersionUpdates, listedReleaseItems, planReleaseUpdate } from "./elfplan.js";
+import { loadCatalog, savePayloadToHost, loadGithubRelease, saveReleaseAsset, loadInstalledPayloads } from "./catalog.js";
+import { loadPlan, savePlan, resetPlan, itemById, formatSize, addCatalogEntry, removeFromPlan, searchWithPinned, planVersionUpdates, commitVersionUpdates, listedReleaseItems, planReleaseUpdate, syncClientVersionsFromServer } from "./elfplan.js";
 import { establishPrimitive } from "./webkit.js";
 import { installWindowP } from "./utils/mem.js";
 
@@ -57,6 +57,23 @@ const STATE_TEXT = {
 let exploitRuntime = null;
 let exploitBusy = false;
 
+function scrollConsoleToBottom(box) {
+  if (!box) return;
+  const stick = () => {
+    box.scrollTop = box.scrollHeight;
+    const last = box.lastElementChild;
+    if (last && typeof last.scrollIntoView === "function") {
+      try {
+        last.scrollIntoView({ block: "end", inline: "nearest" });
+      } catch (error) {
+        last.scrollIntoView(false);
+      }
+    }
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(stick);
+  else stick();
+}
+
 function writeLog(message, type = "log", replace = false) {
   const box = $("console");
   if (!box || typeof box.appendChild !== "function") return;
@@ -79,7 +96,7 @@ function writeLog(message, type = "log", replace = false) {
   }
   line.textContent = `[${marker}] ${message}`;
   while (box.childElementCount > 400) box.removeChild(box.firstChild);
-  box.scrollTop = box.scrollHeight;
+  scrollConsoleToBottom(box);
 }
 
 function writeEvent(name, detail, type) {
@@ -171,6 +188,17 @@ function planHasFile(file) {
   });
 }
 
+async function pullServerVersions() {
+  try {
+    const installed = await loadInstalledPayloads();
+    syncClientVersionsFromServer(installed);
+    plan = loadPlan();
+    return installed;
+  } catch (error) {
+    return {};
+  }
+}
+
 async function refreshLocalVersions() {
   if (saving) return;
   const btn = $("btn-updatever");
@@ -196,22 +224,33 @@ async function refreshLocalVersions() {
       catalogItems = [];
       catalogState = "fail";
     }
-    const planned = catalogOk ? planVersionUpdates(catalogItems) : [];
+    const installed = await pullServerVersions();
+    const planned = catalogOk ? planVersionUpdates(catalogItems, installed) : [];
     if (typeof listedReleaseItems === "function" && typeof loadGithubRelease === "function" && typeof planReleaseUpdate === "function") {
       const specs = listedReleaseItems(plan.order);
       checkingRelease = specs.length > 0;
       for (const spec of specs) {
         const rel = await loadGithubRelease(spec.repo);
-        const change = planReleaseUpdate(spec.id, rel);
+        const change = planReleaseUpdate(spec.id, rel, installed);
         if (change && change.missing) throw new Error("无法保存到本站");
         if (change) planned.push(change);
       }
     }
     for (const change of planned) {
       if (!change.revert) {
+        if (change.syncOnly) {
+          commitVersionUpdates([change]);
+          applied.push(change);
+          continue;
+        }
+        const onSaveProgress = (status) => {
+          if (!note) return;
+          note.hidden = false;
+          note.textContent = status === "running" ? "正在下载 " + change.name : "正在更新";
+        };
         const saved = change.repo
-          ? await saveReleaseAsset(change.repo, change.tag, change.asset, change.saveAs, true)
-          : await savePayloadToHost(change.remoteFile, change.saveAs, true);
+          ? await saveReleaseAsset(change.repo, change.tag, change.asset, change.saveAs, true, undefined, undefined, onSaveProgress, change.to)
+          : await savePayloadToHost(change.remoteFile, change.saveAs, true, undefined, undefined, onSaveProgress, change.to);
         if (!saved || saved.file !== "library/" + change.saveAs) throw new Error("无法保存到本站");
       }
       commitVersionUpdates([change]);
@@ -585,8 +624,8 @@ async function unlockSender() {
     try { payloads.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) {}
   }
   setActFolded("act-payloads", "body-payloads", "btn-fold-payloads", false);
-  const { initializePayloadSender } = await import("./payload_loader.js");
-  initializePayloadSender(exploitRuntime.p, exploitRuntime.chain);
+  const mod = await import("./payload_loader.js");
+  mod.initializePayloadSender(exploitRuntime.p, exploitRuntime.chain);
 }
 
 async function runExploit() {
@@ -675,61 +714,9 @@ function enterReady() {
   }
 }
 
-function startMatrixRain() {
-  try {
-    if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
-    const canvas = document.querySelector(".matrix-rain");
-    if (!canvas || typeof canvas.getContext !== "function") return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const glyphs = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789ABCDEF<>[]{}:=+-*/$#";
-    const fontSize = 15;
-    let cols = 0;
-    let drops = [];
-
-    const resize = () => {
-      canvas.width = (typeof window !== "undefined" && window.innerWidth) || 1280;
-      canvas.height = (typeof window !== "undefined" && window.innerHeight) || 800;
-      cols = Math.max(1, Math.floor(canvas.width / fontSize));
-      drops = Array.from({ length: cols }, () => Math.random() * -50);
-    };
-    resize();
-    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("resize", resize);
-    }
-
-    const drawFrame = () => {
-      ctx.fillStyle = "rgba(2, 5, 3, 0.08)";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.font = fontSize + "px monospace";
-      for (let i = 0; i < cols; i++) {
-        const ch = glyphs.charAt(Math.floor(Math.random() * glyphs.length));
-        const x = i * fontSize;
-        const y = drops[i] * fontSize;
-        ctx.fillStyle = Math.random() > 0.86 ? "#d8ffe4" : "#00ff41";
-        ctx.fillText(ch, x, y);
-        if (y > canvas.height && Math.random() > 0.975) {
-          drops[i] = 0;
-        }
-        drops[i] += 0.65;
-      }
-    };
-
-    const reduced = typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      for (let k = 0; k < 25; k++) drawFrame();
-      return;
-    }
-    setInterval(drawFrame, 45);
-  } catch (error) {}
-}
-
-function boot() {
-  startMatrixRain();
+async function boot() {
   setPayloadPanelReady(false);
+  await pullServerVersions();
   renderPlan();
   wirePlanEvents();
 
