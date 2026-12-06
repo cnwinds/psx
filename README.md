@@ -22,7 +22,7 @@ PS5 浏览器打开本页
 | --- | --- | --- | --- |
 | Relapse 漏洞链 | 浏览器 + 内核双阶段提权 | FW 7.00 – 13.60 | [ntfargo/Relapse-Exploit](https://github.com/ntfargo/Relapse-Exploit) |
 | elfldr（已含） | 监听 9021，接收并执行 ELF | 由漏洞链自动拉起 | 随 Relapse 仓库 |
-| kstuff.elf | 内核补丁：FSELF / FPKG、挂载支持 | 仅需内核漏洞 | [EchoStretch/kstuff-lite](https://github.com/EchoStretch/kstuff-lite) v1.11（FW 1.00 – 13.60） |
+| kstuff.elf | 内核补丁：FSELF / FPKG、挂载支持 | 仅需内核漏洞 | [EchoStretch/kstuff-lite](https://github.com/EchoStretch/kstuff-lite) 1.15-dr-test3-stable（FW 1.00 – 13.60，含 fPKG） |
 | ftpsrv.elf | FTP 文件服务，监听 **2121**（任意账号可登录） | 仅需 elfldr | [ps5-payload-dev/ftpsrv](https://github.com/ps5-payload-dev/ftpsrv) v0.21.1 |
 | panplay.elf | 百度网盘直装（盘游），浏览器打开 :8734 扫码登录网盘并安装游戏 | 仅需 elfldr；**勿与 ShadowMountPlus 同时运行** | [cnwinds/pan-play](https://github.com/cnwinds/pan-play) v0.16.4 |
 | shadowmountplus.elf | 自动扫描 / 挂载 / 安装游戏镜像（.ffpkg / .exfat / .ffpfs） | kstuff-lite v1.07+ 运行中 | [drakmor/ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) 1.7beta11 |

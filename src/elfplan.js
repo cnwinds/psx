@@ -15,11 +15,11 @@ export const ELF_ITEMS = [
     id: "kstuff",
     file: "kstuff.elf",
     name: "kstuff-lite",
-    ver: "1.11",
+    ver: "1.15-dr-test3-stable",
     role: "必选",
-    desc: "FSELF / FPKG 内核补丁",
+    desc: "FSELF / FPKG 内核补丁（含 FW 13.60 fPKG）",
     src: "https://github.com/EchoStretch/kstuff-lite",
-    size: 1737080,
+    size: 1927240,
     on: true,
   },
   {
@@ -60,6 +60,44 @@ export function normalizeVer(ver) {
 
 export function versionEquals(a, b) {
   return normalizeVer(a) === normalizeVer(b);
+}
+
+function versionParts(ver) {
+  const parts = [];
+  const re = /\d+|[a-zA-Z]+/g;
+  let matched;
+  while ((matched = re.exec(normalizeVer(ver)))) {
+    parts.push(/^\d+$/.test(matched[0]) ? parseInt(matched[0], 10) : matched[0].toLowerCase());
+  }
+  return parts;
+}
+
+/** 负数表示 a 更旧，0 相同，正数 a 更新。 */
+export function compareVersions(a, b) {
+  const pa = versionParts(a);
+  const pb = versionParts(b);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const xa = pa[i];
+    const xb = pb[i];
+    if (xa === undefined) return -1;
+    if (xb === undefined) return 1;
+    if (xa === xb) continue;
+    if (typeof xa === "number" && typeof xb === "number") return xa < xb ? -1 : 1;
+    const sa = String(xa);
+    const sb = String(xb);
+    if (sa < sb) return -1;
+    if (sa > sb) return 1;
+  }
+  return 0;
+}
+
+function bestLocalVersion(clientVer, serverVer) {
+  const client = normalizeVer(clientVer);
+  const server = normalizeVer(serverVer);
+  if (!client) return server;
+  if (!server) return client;
+  return compareVersions(client, server) >= 0 ? client : server;
 }
 
 function repoOf(url) {
@@ -120,6 +158,7 @@ export function syncClientVersionsFromServer(installed) {
     if (!serverVer) continue;
     const current = withVersion(item);
     if (versionEquals(current.ver, serverVer)) continue;
+    if (compareVersions(serverVer, current.ver) < 0) continue;
     const change = {
       id: item.id,
       name: item.name,
@@ -147,6 +186,8 @@ export function planVersionUpdates(catalog, installed) {
     const serverVer = normalizeVer(installed && installed[item.file] && installed[item.file].ver);
     const current = withVersion(item);
     const clientVer = normalizeVer(current.ver);
+    const localBest = bestLocalVersion(clientVer, serverVer);
+    if (localBest && compareVersions(remoteVer, localBest) < 0) continue;
     if (remoteVer === clientVer && (!serverVer || remoteVer === serverVer)) continue;
     if (serverVer && remoteVer === serverVer) {
       if (remoteVer === clientVer) continue;
@@ -202,6 +243,8 @@ export function planReleaseUpdate(id, release, installed) {
   const serverVer = normalizeVer(installed && installed[builtin.file] && installed[builtin.file].ver);
   const current = withVersion(builtin);
   const clientVer = normalizeVer(current.ver);
+  const localBest = bestLocalVersion(clientVer, serverVer);
+  if (localBest && compareVersions(version, localBest) < 0) return null;
   if (version === clientVer && (!serverVer || version === serverVer)) return null;
   const names = [];
   for (const item of release.assets || []) {

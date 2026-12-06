@@ -107,6 +107,36 @@ def normalize_version(tag: str) -> str:
     return tag.lstrip("vV")
 
 
+def _version_parts(ver: str) -> list:
+    out: list = []
+    for matched in re.finditer(r"\d+|[a-zA-Z]+", normalize_version(ver)):
+        token = matched.group(0)
+        out.append(int(token) if token.isdigit() else token.lower())
+    return out
+
+
+def compare_versions(a: str, b: str) -> int:
+    pa = _version_parts(a)
+    pb = _version_parts(b)
+    for i in range(max(len(pa), len(pb))):
+        xa = pa[i] if i < len(pa) else None
+        xb = pb[i] if i < len(pb) else None
+        if xa is None:
+            return -1
+        if xb is None:
+            return 1
+        if xa == xb:
+            continue
+        if isinstance(xa, int) and isinstance(xb, int):
+            return -1 if xa < xb else 1
+        sa, sb = str(xa), str(xb)
+        if sa < sb:
+            return -1
+        if sa > sb:
+            return 1
+    return 0
+
+
 def read_elfplan_entry(entry_id: str) -> tuple[str, int] | None:
     with open(ELFPLAN_PATH, encoding="utf-8") as f:
         text = f.read()
@@ -186,6 +216,8 @@ def inspect_spec(spec: dict) -> dict:
         up_to_date = file_ok
     else:
         up_to_date = file_ok and plan_ver == remote_ver and plan_size == remote_size
+        if not up_to_date and local_size > 0 and compare_versions(plan_ver, remote_ver) > 0:
+            up_to_date = True
     return {
         "id": spec["id"],
         "repo": spec["repo"],
@@ -204,6 +236,11 @@ def sync_spec(spec: dict, info: dict) -> None:
     asset = info.get("asset_meta")
     if not asset:
         print(f"  跳过 {spec['id']}：发行版无 {spec['asset']}")
+        return
+    plan = read_elfplan_entry(spec["id"])
+    remote_ver = normalize_version(info["tag"])
+    if plan and compare_versions(remote_ver, plan[0]) <= 0:
+        print(f"  跳过 {spec['id']}：上游 {remote_ver} 不高于 elfplan {plan[0]}")
         return
     dest = os.path.join(PAYLOAD_DIR, spec["file"])
     url = asset["browser_download_url"]

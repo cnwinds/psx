@@ -32,12 +32,12 @@ const payload_map = [
     },
     {
         displayTitle: "kstuff-lite",
-        description: "FPKG enabler (v1.11, FW 1.00-13.60).",
+        description: "FPKG enabler (1.15-dr-test3-stable, FW 1.00-13.60 including installed fPKG).",
         fileName: "kstuff-lite.elf",
         author: "sleirsgoevy, john-tornblom, EchoStretch, buzzer-re, idlesauce, BestPig, LightningMods, zecoxao, drakmor",
         projectSource: "https://github.com/EchoStretch/kstuff-lite",
-        binarySource: "https://github.com/EchoStretch/kstuff-lite/releases/download/v1.11/kstuff.elf",
-        version: "1.11",
+        binarySource: "local:kstuff-1.15-dr-test3-stable.elf",
+        version: "1.15-dr-test3-stable",
         supportedFirmwares: ["1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.", "10.", "11.", "12.", "13."],
         toPort: 9021
     },

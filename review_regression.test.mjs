@@ -522,8 +522,8 @@ test('搜索目录后可加入列表，描述按文本显示', async () => {
   try {
     await sandbox.__boot();
     const builtinRows = getEl('elf-rows').children.map((li) => li.innerHTML).join('\n');
-    for (const ver of ['1.11', '0.21.1', '0.16.4']) {
-      assert.match(builtinRows, new RegExp(`class="name-ver"><b>[^<]+</b><span class="ver-tag">${ver.replace(/[.]/g, '\\.')}</span>`));
+    for (const ver of ['1.15-dr-test3-stable', '0.21.1', '0.16.4']) {
+      assert.match(builtinRows, new RegExp(`class="name-ver"><b>[^<]+</b><span class="ver-tag">${ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</span>`));
     }
     assert.doesNotMatch(builtinRows, /1\.7beta11|websrv/);
     assert.doesNotMatch(builtinRows, />必选<|>挂载<|>:2121<|>:8734<|>:8080<|>目录</);
@@ -640,7 +640,7 @@ test('一键更新把新版本下载到本站 library', async () => {
     }]);
     assert.equal(changes.length, 1);
     assert.equal(changes[0].id, 'kstuff');
-    assert.equal(changes[0].from, '1.11');
+    assert.equal(changes[0].from, '1.15-dr-test3-stable');
     assert.equal(changes[0].to, '9.9');
     assert.equal(changes[0].remoteFile, 'kstuff-lite.elf');
     assert.equal(changes[0].saveAs, 'kstuff.elf');
@@ -660,15 +660,18 @@ test('一键更新把新版本下载到本站 library', async () => {
       ver: '9.9',
       src: 'https://github.com/EchoStretch/kstuff-lite',
     }]), []);
-    const revert = planVersionUpdates([{
+    assert.deepEqual(planVersionUpdates([{
       file: 'kstuff-lite.elf',
       ver: '1.11',
       src: 'https://github.com/EchoStretch/kstuff-lite',
+    }]), []);
+    assert.equal(itemById('kstuff').ver, '9.9');
+    commitVersionUpdates([{
+      id: 'kstuff',
+      to: '1.15-dr-test3-stable',
+      revert: true,
     }]);
-    assert.equal(revert.length, 1);
-    assert.equal(revert[0].revert, true);
-    commitVersionUpdates(revert);
-    assert.equal(itemById('kstuff').ver, '1.11');
+    assert.equal(itemById('kstuff').ver, '1.15-dr-test3-stable');
     assert.equal(itemById('kstuff').library, undefined);
     let seen = '';
     const stored = await savePayloadToHost('kstuff-lite.elf', 'kstuff.elf', true, async (url) => {
