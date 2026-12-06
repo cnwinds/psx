@@ -1,11 +1,11 @@
 import { firmwareMatches } from "./catalog.js";
 
-// ELF 加载计划：内置三项 + 用户从目录下载进本站的条目 + 顺序/勾选。
+// ELF 加载计划：内置四项 + 用户从目录下载进本站的条目 + 顺序/勾选。
 // 幕二的单一数据源：site.js 渲染，payload_loader.js 按此发送。
 //
 // 提权链路已经拉起 elfldr（监听 9021）。列表里是发给它的 ELF，
-// 默认只有 kstuff、ftpsrv、panplay，并且都在一键链里（panplay 在队尾）。
-// 这三项会混进目录搜索。删掉后可以再加回来，用的仍是本站文件。
+// 默认只有 kstuff、ftpsrv、deadzone、panplay，并且都在一键链里（panplay 在队尾）。
+// 这几项会混进目录搜索。删掉后可以再加回来，用的仍是本站文件。
 //
 // 从目录加入的其他 ELF 必须先由本站下载到 payloads/library/。
 // 版本记录只留 {ver, library:true}，加载地址永远在本站。
@@ -31,6 +31,17 @@ export const ELF_ITEMS = [
     desc: "FTP 文件服务 (:2121)，FileZilla 等客户端可连",
     src: "https://github.com/ps5-payload-dev/ftpsrv",
     size: 191864,
+    on: true,
+  },
+  {
+    id: "deadzone",
+    file: "ps5-dualsense-deadzone.elf",
+    name: "DualSense 摇杆死区",
+    ver: "0.2-1360",
+    role: ":8089",
+    desc: "手柄摇杆漂移修复：主界面和游戏里给摇杆加死区，浏览器打开 :8089 校准",
+    src: "https://github.com/fvaha/ps5-dualsense-deadzone-13.60",
+    size: 205528,
     on: true,
   },
   {
@@ -395,7 +406,7 @@ function textOf(item) {
   return [item.name, item.file, item.desc, item.ver, item.author, item.src].join(" ").toLowerCase();
 }
 
-/** 内置三项（不看固件）排在前面，同仓库或同文件名的目录条目去掉。 */
+/** 内置项（不看固件）排在前面，同仓库或同文件名的目录条目去掉。 */
 export function searchWithPinned(catalog, query, fw) {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return [];

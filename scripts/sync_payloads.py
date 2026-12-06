@@ -42,6 +42,12 @@ SPECS = [
         "asset": "panplay-{tag}-ps5.elf",
     },
     {
+        "id": "deadzone",
+        "repo": "fvaha/ps5-dualsense-deadzone-13.60",
+        "file": "ps5-dualsense-deadzone.elf",
+        "asset": "ps5-dualsense-deadzone.elf",
+    },
+    {
         "id": "smp",
         "repo": "drakmor/ShadowMountPlus",
         "file": "shadowmountplus.elf",

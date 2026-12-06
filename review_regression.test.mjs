@@ -389,7 +389,7 @@ test('目录只解析数据，加入的 ELF 下载到本站后再加载', () => 
   };
   try {
     const plan = loadPlan();
-    assert.deepEqual(plan.order, ['kstuff', 'ftpsrv', 'panplay']);
+    assert.deepEqual(plan.order, ['kstuff', 'ftpsrv', 'deadzone', 'panplay']);
     assert.equal(addExtra(plan, {file: 'kstuff.elf', name: '重复'}), null);
     const added = addExtra(plan, {
       file: 'etaHEN.elf', name: 'etaHEN', ver: '2', desc: 'HEN', author: 'lm', library: true,
