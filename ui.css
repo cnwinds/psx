@@ -697,6 +697,15 @@ body.flow-done #act-payloads {
   border-bottom: 0;
 }
 
+/* GitHub 发行版面板的首行：仓库 + 版本 tag。 */
+.catalog-hit.release-head {
+  background: var(--bg-panel);
+}
+
+.catalog-hit.release-head .desc-inline {
+  color: var(--text-muted);
+}
+
 .catalog-hit .meta {
   flex: 1;
   min-width: 0;
@@ -720,6 +729,18 @@ body.flow-done #act-payloads {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 组件名可点：新页面打开项目的下载页。 */
+.name-link {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.name-link:hover,
+.name-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .ver-tag {
@@ -804,6 +825,19 @@ body.flow-done #act-payloads {
   min-width: 28px;
   padding: 2px 7px;
   font-size: 12px;
+}
+
+/* 移除两段确认态：第一段变红提醒，第二段实底红、再点才真移除。 */
+.elf-row .ord-btns button.drop-confirm {
+  color: var(--danger);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+
+.elf-row .ord-btns button.drop-confirm.drop-final {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
 }
 
 .elf-row .pill {

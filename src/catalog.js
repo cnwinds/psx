@@ -185,22 +185,43 @@ export async function savePayloadToHost(file, save, refresh, fetchImpl, pageHref
   return data;
 }
 
-export function githubReleaseUrl(repo, pageHref) {
+export function githubReleaseUrl(repo, pageHref, tag) {
   const url = new URL("api/payload/release", storePage(pageHref));
   url.search = "";
   url.searchParams.set("repo", repo);
+  if (tag) url.searchParams.set("tag", tag);
   return url.href;
 }
 
-export async function loadGithubRelease(repo, fetchImpl, pageHref) {
+export async function loadGithubRelease(repo, fetchImpl, pageHref, tag) {
   const doFetch = fetchImpl || fetch;
-  const res = await doFetch(githubReleaseUrl(repo, pageHref), { cache: "no-store" });
+  const res = await doFetch(githubReleaseUrl(repo, pageHref, tag), { cache: "no-store" });
   let data = null;
   try { data = await res.json(); } catch (error) { data = null; }
   if (!res.ok || !data || typeof data.tag !== "string" || typeof data.version !== "string" || !Array.isArray(data.assets)) {
+    // 404 只会出现在静态托管（如 GitHub Pages）上：没有 /api/payload/release 这个接口。
+    if (res.status === 404) throw new Error("本站没有发行版接口（静态托管）");
     throw new Error("无法检查更新");
   }
   return data;
+}
+
+// 搜索框里的 GitHub 发布页地址：可选 scheme / www / .git，认 releases（含 latest 与 tag 子页）、
+// tags、tree；后面的多余路径与查询参数忽略。
+const GH_REPO_PAGE = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/(?:releases|tags|tree)(?:\/(?:tag\/)?([^\/?#]+))?)?(?:[\/?#].*)?$/i;
+
+/** 认出发布页地址时返回 {repo, tag}（tag 为空表示最新版），不是发布页地址返回 null。 */
+export function parseGithubReleaseQuery(query) {
+  const raw = String(query || "").trim();
+  const matched = raw.match(GH_REPO_PAGE);
+  if (!matched) return null;
+  const repo = matched[1] + "/" + matched[2];
+  let tag = matched[3] || "";
+  if (/^latest$/i.test(tag)) tag = "";
+  if (tag) {
+    try { tag = decodeURIComponent(tag); } catch (error) { return null; }
+  }
+  return { repo, tag };
 }
 
 function releaseFetchUrl(repo, tag, file, save, refresh, pageHref, targetVer) {

@@ -4,8 +4,8 @@
 // 2. elfldr 就绪后显示「一键加载」，点击再按幕二勾选顺序加载 ELF。
 // 3. 提权前就可以排序、勾选，并从目录查找 ELF。加入时先下载到本站。选择记在本地。
 
-import { loadCatalog, savePayloadToHost, loadGithubRelease, saveReleaseAsset, loadInstalledPayloads } from "./catalog.js";
-import { loadPlan, savePlan, resetPlan, itemById, formatSize, addCatalogEntry, removeFromPlan, searchWithPinned, planVersionUpdates, commitVersionUpdates, listedReleaseItems, planReleaseUpdate, syncClientVersionsFromServer } from "./elfplan.js";
+import { loadCatalog, savePayloadToHost, loadGithubRelease, saveReleaseAsset, loadInstalledPayloads, parseGithubReleaseQuery } from "./catalog.js";
+import { loadPlan, savePlan, resetPlan, itemById, formatSize, addCatalogEntry, removeFromPlan, searchWithPinned, planVersionUpdates, commitVersionUpdates, listedReleaseItems, planReleaseUpdate, syncClientVersionsFromServer, normalizeVer, releaseAssetTemplate, isBuiltinFile } from "./elfplan.js";
 import { establishPrimitive } from "./webkit.js";
 import { installWindowP } from "./utils/mem.js";
 
@@ -15,8 +15,12 @@ let plan = loadPlan();
 let catalogItems = [];
 let searchHits = [];
 let catalogState = "idle"; // idle | loading | ready | fail
+let releaseState = null;   // 搜索框输入 GitHub 发布页地址时：{repo, tag, status, data, message}
 let saving = false;
 let rowState = {};          // id -> "wait" | "sending" | "loaded" | "skip" | "fail"
+// 移除按钮的两段确认：id -> {stage, timer}。5 秒内不点满自动退回普通态。
+const DROP_CONFIRM_STEPS = 2;
+const dropPending = new Map();
 let flowCollapsed = false;
 let exploitHeadline = "WebKit → 内核 → :9021";
 /** 幕二是否已解锁（提权成功）。 */
@@ -174,10 +178,24 @@ function esc(value) {
   }[ch]));
 }
 
+// 项目下载页：GitHub 仓库根地址补 /releases；更深的路径或非 GitHub 链接原样；非 http(s) 不给链接。
+function downloadPageOf(src) {
+  const raw = String(src || "").trim();
+  if (!/^https?:\/\//i.test(raw)) return "";
+  if (/^https?:\/\/(www\.)?github\.com\/[^/?#]+\/[^/?#]+\/?$/i.test(raw)) {
+    return raw.replace(/\/+$/, "") + "/releases";
+  }
+  return raw;
+}
+
 function payloadLine(item) {
+  const href = downloadPageOf(item && item.src);
   const name = esc(item.name);
+  const inner = href
+    ? `<a class="name-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="打开下载页">${name}</a>`
+    : name;
   const ver = item.ver ? `<span class="ver-tag">${esc(item.ver)}</span>` : "";
-  return `<span class="name-ver"><b>${name}</b>${ver}</span>` +
+  return `<span class="name-ver"><b>${inner}</b>${ver}</span>` +
     `<span class="desc-inline">${esc(item.desc)}</span>`;
 }
 
@@ -297,6 +315,64 @@ async function ensureCatalog() {
   renderHits();
 }
 
+// 搜索框粘的是 GitHub 发布页地址：代取最新发行版（或指定 tag），列出 .elf/.bin 附件。
+function renderGithubRelease(target) {
+  const box = $("catalog-hits");
+  const note = $("catalog-note");
+  if (!box || !note) return;
+  if (!releaseState || releaseState.repo !== target.repo || releaseState.tag !== target.tag) {
+    releaseState = { repo: target.repo, tag: target.tag, status: "loading", data: null, message: "" };
+    loadGithubRelease(target.repo, undefined, undefined, target.tag || undefined).then((data) => {
+      if (!releaseState || releaseState.repo !== target.repo || releaseState.tag !== target.tag) return;
+      releaseState.status = "ready";
+      releaseState.data = data;
+      renderHits();
+    }).catch((error) => {
+      if (!releaseState || releaseState.repo !== target.repo || releaseState.tag !== target.tag) return;
+      releaseState.status = "fail";
+      releaseState.message = error instanceof Error ? error.message : String(error);
+      renderHits();
+    });
+  }
+  if (releaseState.status === "loading") {
+    box.hidden = true;
+    box.innerHTML = "";
+    note.hidden = false;
+    note.textContent = "正在读取 GitHub 发行版";
+    return;
+  }
+  if (releaseState.status === "fail") {
+    box.hidden = true;
+    box.innerHTML = "";
+    note.hidden = false;
+    note.textContent = "无法读取发行版（自建主机才能代取 GitHub）";
+    return;
+  }
+  const assets = (releaseState.data.assets || []).slice(0, 8);
+  if (!assets.length) {
+    box.hidden = true;
+    box.innerHTML = "";
+    note.hidden = false;
+    note.textContent = "发行版里没有 .elf/.bin 附件";
+    return;
+  }
+  if (!saving) note.hidden = true;
+  box.hidden = false;
+  const releaseTag = String(releaseState.data.tag || releaseState.data.version || "");
+  const relHref = "https://github.com/" + esc(target.repo) + "/releases" +
+    (target.tag && releaseTag ? "/tag/" + esc(releaseTag) : "");
+  const head = `<li class="catalog-hit release-head"><div class="meta"><div class="line1"><b><a class="name-link" href="${relHref}" target="_blank" rel="noopener noreferrer" title="打开下载页">${esc(target.repo)}</a></b>` +
+    `<span class="ver-tag">${esc(releaseState.data.version || releaseState.data.tag)}</span></div>` +
+    `<span class="desc-inline">GitHub 发行版 ${esc(releaseState.data.tag || releaseState.data.version)}${target.tag ? " · 指定版本" : " · 最新版"}</span></div></li>`;
+  box.innerHTML = head + assets.map((asset) => {
+    const added = planHasFile(releaseSaveName(target.repo, asset.name));
+    return `<li class="catalog-hit">` +
+      `<div class="meta"><div class="line1"><b>${esc(asset.name)}</b><span class="desc-inline">${esc(formatSize(asset.size))}</span></div></div>` +
+      `<button type="button" class="ghost mini" data-act="add-release" data-asset="${esc(asset.name)}">${added ? "已加入" : "加入"}</button>` +
+      `</li>`;
+  }).join("");
+}
+
 function renderHits() {
   const input = $("catalog-q");
   const box = $("catalog-hits");
@@ -307,11 +383,18 @@ function renderHits() {
   const q = input.value.trim();
   if (!q) {
     searchHits = [];
+    releaseState = null;
     box.hidden = true;
     box.innerHTML = "";
     if (note && !saving) note.hidden = true;
     return;
   }
+  const releaseTarget = typeof parseGithubReleaseQuery === "function" ? parseGithubReleaseQuery(q) : null;
+  if (releaseTarget) {
+    renderGithubRelease(releaseTarget);
+    return;
+  }
+  releaseState = null;
   if (catalogState === "loading") {
     box.hidden = true;
     if (note) {
@@ -369,8 +452,10 @@ function renderPlan() {
     li.className = "elf-row" + (on ? "" : " is-off");
     li.dataset.id = id;
     const name = esc(it.name);
+    const ord = String(idx + 1).padStart(2, "0");
+    const dropStage = (dropPending.get(id) || {}).stage || 0;
     li.innerHTML =
-      `<span class="ord">${String(idx + 1).padStart(2, "0")}</span>` +
+      `<span class="ord">${ord}</span>` +
       `<input type="checkbox" class="chk" data-act="toggle" ${on ? "checked" : ""} aria-label="勾选 ${name}">` +
       `<div class="meta">` +
         `<div class="line1">${payloadLine(it)}</div>` +
@@ -378,12 +463,95 @@ function renderPlan() {
       `<div class="ord-btns">` +
         `<button type="button" data-act="up" ${idx === 0 ? "disabled" : ""} title="上移" aria-label="上移 ${name}">↑</button>` +
         `<button type="button" data-act="down" ${idx === order.length - 1 ? "disabled" : ""} title="下移" aria-label="下移 ${name}">↓</button>` +
-        `<button type="button" data-act="drop" title="移出列表" aria-label="移出 ${name}">移除</button>` +
+        `<button type="button" data-act="drop" class="${dropStage ? (dropStage >= DROP_CONFIRM_STEPS ? "drop-confirm drop-final" : "drop-confirm") : ""}" title="${dropStage ? "再点击一次以确认移除" : "移出列表"}" aria-label="${dropStage ? "再点击一次以确认移除" : "移出列表"} ${name}">${dropStage ? (dropStage >= DROP_CONFIRM_STEPS ? "最后确认移除" : "再点一次确认移除") : "移除"}</button>` +
       `</div>` +
       `<span class="pill" data-st="${st}">${STATE_TEXT[st]}</span>` +
       `<button type="button" class="send-one ghost mini" data-act="send" data-send="${esc(it.id)}" data-file="${esc(it.file)}" ${canSend ? "" : "disabled"}>发送</button>`;
     list.appendChild(li);
   });
+}
+
+// 确认态 5 秒不点满就退回普通「移除」。沙盒测试无 setTimeout 时跳过（只影响自动退回）。
+function armDropRevert(id) {
+  const pending = dropPending.get(id);
+  if (!pending || typeof setTimeout !== "function" || typeof clearTimeout !== "function") return;
+  if (pending.timer) clearTimeout(pending.timer);
+  pending.timer = setTimeout(() => {
+    if (dropPending.get(id) === pending) {
+      dropPending.delete(id);
+      renderPlan();
+    }
+  }, 5000);
+}
+
+// 发行版附件与内置 ELF 同名（如 kstuff-ng 发布的 kstuff.elf）时换名保存，
+// 否则会被误映射成内置条目、还可能跟内置更新逻辑打架。
+function releaseSaveName(repo, assetName) {
+  if (typeof isBuiltinFile !== "function" || !isBuiltinFile(assetName)) return assetName;
+  const short = String(repo || "").split("/")[1] || "";
+  let base = String(short).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[._-]+/, "").replace(/[._-]+$/, "");
+  if (!base) base = assetName.replace(/\.(elf|bin)$/i, "") || "payload";
+  let alias = base + ".elf";
+  if (typeof isBuiltinFile === "function" && isBuiltinFile(alias)) alias = "ext-" + base + ".elf";
+  return alias;
+}
+
+// 发行版附件「加入」：经本站下载到 payloads/library，然后进列表并记住 release 模板，
+// 之后「更新版本」会用它对照同仓库的新发行版。
+async function addReleaseAsset(btn) {
+  const note = $("catalog-note");
+  if (!releaseState || releaseState.status !== "ready" || !releaseState.data) return;
+  const repo = releaseState.repo;
+  const tag = String(releaseState.data.tag || "");
+  const version = typeof normalizeVer === "function" ? normalizeVer(releaseState.data.version || tag) : "";
+  const assetName = btn.dataset.asset || "";
+  const saveName = releaseSaveName(repo, assetName);
+  saving = true;
+  if (note) {
+    note.hidden = false;
+    note.textContent = "正在保存";
+  }
+  try {
+    if (typeof saveReleaseAsset !== "function") throw new Error("无法保存到本站");
+    const onSaveProgress = (status) => {
+      if (!note) return;
+      note.hidden = false;
+      note.textContent = status === "running" ? "正在下载 " + assetName : "正在保存";
+    };
+    const saved = await saveReleaseAsset(repo, tag, assetName, saveName, true, undefined, undefined, onSaveProgress, version);
+    if (!saved || saved.file !== "library/" + saveName) throw new Error("无法保存到本站");
+    const entry = {
+      file: saveName,
+      name: String(repo).split("/")[1] || assetName.replace(/\.(elf|bin)$/i, ""),
+      ver: version,
+      desc: "GitHub 发行版 · " + repo,
+      author: "",
+      src: "https://github.com/" + repo,
+      library: true,
+      release: {
+        repo,
+        asset: typeof releaseAssetTemplate === "function"
+          ? releaseAssetTemplate(assetName, tag, version)
+          : assetName,
+      },
+    };
+    const result = typeof addCatalogEntry === "function" ? addCatalogEntry(plan, entry) : null;
+    if (!result) throw new Error("无法保存到本站");
+    if (result.already) {
+      if (note) note.textContent = "已在列表";
+      return;
+    }
+    if (note) note.hidden = true;
+    renderPlan();
+    renderHits();
+  } catch (error) {
+    if (note) {
+      note.hidden = false;
+      note.textContent = "无法保存到本站";
+    }
+  } finally {
+    saving = false;
+  }
 }
 
 function wirePlanEvents() {
@@ -398,6 +566,16 @@ function wirePlanEvents() {
       const act = btn.dataset.act;
       if (act === "send") return;
       if (act === "drop") {
+        // 两次确认：第一次进确认态，点满 DROP_CONFIRM_STEPS 次才真正移除；超时退回。
+        const pending = dropPending.get(id) || { stage: 0 };
+        if (pending.stage < DROP_CONFIRM_STEPS) {
+          pending.stage += 1;
+          dropPending.set(id, pending);
+          armDropRevert(id);
+          renderPlan();
+          return;
+        }
+        dropPending.delete(id);
         if (typeof removeFromPlan === "function") removeFromPlan(plan, id);
         delete rowState[id];
         renderPlan();
@@ -460,7 +638,13 @@ function wirePlanEvents() {
   const catalogHits = $("catalog-hits");
   if (catalogHits) {
     catalogHits.addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-act='add']");
+      const target = e.target.closest("[data-act='add-release']") || e.target.closest("[data-act='add']");
+      if (!target || saving) return;
+      if (target.dataset.act === "add-release") {
+        await addReleaseAsset(target);
+        return;
+      }
+      const btn = target;
       if (!btn || saving) return;
       const hit = searchHits.find((item) => item.file === btn.dataset.file);
       if (!hit || typeof addCatalogEntry !== "function") return;

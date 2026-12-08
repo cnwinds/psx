@@ -111,6 +111,23 @@ function bestLocalVersion(clientVer, serverVer) {
   return compareVersions(client, server) >= 0 ? client : server;
 }
 
+const REPO_NAME = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+/** 从附件名和发行版号推出可复用的附件模板：把版本串换成 {tag} / {ver} 占位符。 */
+export function releaseAssetTemplate(asset, tag, version) {
+  const name = String(asset || "");
+  const ver = normalizeVer(version || tag);
+  if (tag && name.indexOf(tag) >= 0) return name.split(tag).join("{tag}");
+  if (ver && name.indexOf(ver) >= 0) return name.split(ver).join("{ver}");
+  return name;
+}
+
+/** 模板展开：{tag} 换成 tag（可带 v），{ver} 换成去掉 v 的版本号。 */
+export function expandAssetTemplate(asset, tag, version) {
+  const ver = normalizeVer(version || tag);
+  return String(asset || "").split("{tag}").join(String(tag || "")).split("{ver}").join(ver);
+}
+
 function repoOf(url) {
   const matched = String(url || "").match(/github\.com\/([^/]+\/[^/#?\s]+)/i);
   return matched ? matched[1].replace(/\.git$/i, "").toLowerCase() : "";
@@ -182,6 +199,15 @@ export function syncClientVersionsFromServer(installed) {
     commitVersionUpdates([change]);
     applied.push(change);
   }
+  for (const extra of loadExtras()) {
+    if (!extra.ver) continue;
+    const row = installed && installed[extra.file];
+    const serverVer = row && row.ver ? normalizeVer(row.ver) : "";
+    if (!serverVer || versionEquals(serverVer, extra.ver)) continue;
+    if (compareVersions(serverVer, extra.ver) < 0) continue;
+    setExtraVersion(extra.id, serverVer);
+    applied.push({ id: extra.id, name: extra.name, from: extra.ver, to: serverVer, syncOnly: true });
+  }
   return applied;
 }
 
@@ -228,7 +254,7 @@ export function planVersionUpdates(catalog, installed) {
   return changes;
 }
 
-/** 仍在列表里、并且自己声明了 GitHub 发行版的内置项。 */
+/** 仍在列表里、声明了 GitHub 发行版的条目：内置项 + 从发布页加入的目录条目。 */
 export function listedReleaseItems(order) {
   const ids = order || [];
   const out = [];
@@ -236,73 +262,82 @@ export function listedReleaseItems(order) {
     if (!item.release || ids.indexOf(item.id) < 0) continue;
     out.push({ id: item.id, repo: item.release.repo, asset: item.release.asset });
   }
+  for (const extra of loadExtras()) {
+    if (!extra.release || ids.indexOf(extra.id) < 0) continue;
+    out.push({ id: extra.id, repo: extra.release.repo, asset: extra.release.asset });
+  }
   return out;
 }
 
-/**
- * 对照一次 GitHub latest。版本相同返回 null。
- * 版本不同但附件对不上文件名时返回 {missing:true}，调用方不要下载。
- */
-export function planReleaseUpdate(id, release, installed) {
-  const builtin = ELF_ITEMS.find((item) => item.id === id);
-  if (!builtin || !builtin.release || !release) return null;
+function planItemReleaseUpdate(item, release, installed, baseVer) {
   const tag = String(release.tag || "");
   const version = normalizeVer(release.version || tag);
   if (!version || !/^v?[A-Za-z0-9._-]+$/.test(tag)) return null;
-  const asset = String(builtin.release.asset || "").split("{tag}").join(tag);
+  const asset = expandAssetTemplate(item.release.asset, tag, version);
   if (!FILE_NAME.test(asset)) return null;
-  const serverVer = normalizeVer(installed && installed[builtin.file] && installed[builtin.file].ver);
-  const current = withVersion(builtin);
-  const clientVer = normalizeVer(current.ver);
+  const serverVer = normalizeVer(installed && installed[item.file] && installed[item.file].ver);
+  const clientVer = normalizeVer(item.ver);
   const localBest = bestLocalVersion(clientVer, serverVer);
   if (localBest && compareVersions(version, localBest) < 0) return null;
   if (version === clientVer && (!serverVer || version === serverVer)) return null;
   const names = [];
-  for (const item of release.assets || []) {
-    if (item && typeof item.name === "string") names.push(item.name);
+  for (const row of release.assets || []) {
+    if (row && typeof row.name === "string") names.push(row.name);
   }
-  if (names.indexOf(asset) < 0) return { id: builtin.id, name: builtin.name, missing: true };
+  if (names.indexOf(asset) < 0) return { id: item.id, name: item.name, missing: true };
   let remoteSize = 0;
-  for (const item of release.assets || []) {
-    if (item && item.name === asset) {
-      remoteSize = Number(item.size) || 0;
+  for (const row of release.assets || []) {
+    if (row && row.name === asset) {
+      remoteSize = Number(row.size) || 0;
       break;
     }
   }
-  if (serverVer && version === serverVer) {
-    return {
-      id: builtin.id,
-      name: builtin.name,
-      from: current.ver,
-      to: version,
-      repo: builtin.release.repo,
-      tag,
-      asset,
-      saveAs: builtin.file,
-      remoteSize,
-      syncOnly: true,
-      revert: version === normalizeVer(builtin.ver),
-    };
-  }
-  return {
-    id: builtin.id,
-    name: builtin.name,
-    from: current.ver,
+  const change = {
+    id: item.id,
+    name: item.name,
+    from: item.ver,
     to: version,
-    repo: builtin.release.repo,
+    repo: item.release.repo,
     tag,
     asset,
-    saveAs: builtin.file,
+    saveAs: item.file,
     remoteSize,
-    syncOnly: false,
-    revert: version === normalizeVer(builtin.ver),
   };
+  // 内置项的版本能回到随仓库发布的号；目录条目没有基准版本，不回退。
+  change.revert = !!baseVer && versionEquals(version, baseVer);
+  if (serverVer && version === serverVer) {
+    change.syncOnly = true;
+  } else {
+    change.syncOnly = false;
+  }
+  return change;
 }
 
-/** 下载成功后才写入。版本回到随仓库发布的号时，清掉 library 标记。 */
+/**
+ * 对照一次 GitHub latest。版本相同返回 null。
+ * 版本不同但附件对不上模板时返回 {missing:true}，调用方不要下载。
+ * 内置项和从发布页加入的目录条目（带 release 模板）都支持。
+ */
+export function planReleaseUpdate(id, release, installed) {
+  if (!release) return null;
+  const builtin = ELF_ITEMS.find((item) => item.id === id);
+  if (builtin && builtin.release) {
+    return planItemReleaseUpdate(withVersion(builtin), release, installed, builtin.ver);
+  }
+  const extra = loadExtras().find((item) => item.id === id);
+  if (extra && extra.release) return planItemReleaseUpdate(extra, release, installed, null);
+  return null;
+}
+
+/** 下载成功后才写入。内置项版本回到随仓库发布的号时清掉 library 标记；目录条目直接改版本。 */
 export function commitVersionUpdates(applied) {
   const raw = readUpdateRaw();
   for (const change of applied || []) {
+    if (String(change.id || "").indexOf("ext:") === 0) {
+      const ver = normalizeVer(change.to);
+      if (ver) setExtraVersion(change.id, ver);
+      continue;
+    }
     const builtin = ELF_ITEMS.find((item) => item.id === change.id);
     if (!builtin) continue;
     const ver = normalizeVer(change.to);
@@ -317,11 +352,19 @@ function clip(value, max) {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
 
+function normalizeExtraRelease(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const repo = String(raw.repo || "");
+  const asset = String(raw.asset || "");
+  if (!REPO_NAME.test(repo) || !asset || asset.length > 120) return null;
+  return { repo, asset };
+}
+
 function normalizeExtra(raw) {
   const file = raw && typeof raw.file === "string" ? raw.file : "";
   if (!FILE_NAME.test(file)) return null;
   if (ELF_ITEMS.some((item) => item.file === file)) return null;
-  return {
+  const item = {
     id: "ext:" + file,
     file,
     name: clip(raw.name || file, 80),
@@ -329,10 +372,14 @@ function normalizeExtra(raw) {
     role: "目录",
     desc: clip(raw.desc || "", 180),
     author: clip(raw.author || "", 80),
+    src: clip(raw.src || "", 200),
     extra: true,
     library: raw.library === true,
     on: true,
   };
+  const release = normalizeExtraRelease(raw && raw.release);
+  if (release) item.release = release;
+  return item;
 }
 
 export function loadExtras() {
@@ -355,15 +402,30 @@ export function loadExtras() {
 
 function saveExtras(items) {
   try {
-    localStorage.setItem(EXTRA_KEY, JSON.stringify(items.map((item) => ({
-      file: item.file,
-      name: item.name,
-      ver: item.ver,
-      desc: item.desc,
-      author: item.author,
-      library: item.library === true,
-    }))));
+    localStorage.setItem(EXTRA_KEY, JSON.stringify(items.map((item) => {
+      const row = {
+        file: item.file,
+        name: item.name,
+        ver: item.ver,
+        desc: item.desc,
+        author: item.author,
+        src: item.src || "",
+        library: item.library === true,
+      };
+      if (item.release) row.release = item.release;
+      return row;
+    })));
   } catch (error) { /* 无痕模式等存不进就算了 */ }
+}
+
+function setExtraVersion(id, ver) {
+  const items = loadExtras();
+  const item = items.find((row) => row.id === id);
+  if (!item) return false;
+  item.ver = clip(ver || "", 32);
+  item.library = true;
+  saveExtras(items);
+  return true;
 }
 
 export function addExtra(plan, entry) {
@@ -483,6 +545,11 @@ export function itemByFile(file) {
   for (const item of ELF_ITEMS) if (item.file === file) return withVersion(item);
   for (const item of loadExtras()) if (item.file === file) return item;
   return null;
+}
+
+/** 文件名是否属于内置 ELF（发行版附件同名时要换名保存，避免误映射）。 */
+export function isBuiltinFile(file) {
+  return ELF_ITEMS.some((item) => item.file === file);
 }
 
 export function loadPlan() {
