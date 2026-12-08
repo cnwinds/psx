@@ -32,11 +32,17 @@ PS5 浏览器打开本页
 
 **默认一键加载顺序**：`kstuff → ftpsrv → deadzone → panplay`（panplay 固定最后；浏览器里存过顺序的，新加的内置项排在最后、默认勾选）。elfldr 由提权链路拉起，不在这个列表里。ShadowMountPlus、websrv 仍在 `payloads/`，需要时从搜索加入。
 
-**从目录加入：**幕二搜索框读取同源 `payloads/payload_map.js`。自建主机能联网时回源 <http://45.56.67.85/payloads/payload_map.js>，失败用仓库快照；GitHub Pages 使用快照。内置的几项会混在搜索结果里，删掉后可以再加回来，用的是本站已有的文件。「加入」其他 ELF 时，本站把文件下载到 `payloads/library/`（容器里是 `ps5-library` 卷）。之后 elfldr 只从本站加载。「更新版本」以本站 `library/` 旁 manifest（`.psx-installed.json`）为准：远端有新版本且**服务器还没有**时才下载；服务器已是目标版本、只是浏览器里版本号旧，则**只同步 localStorage**（打开页面时也会先拉一次 manifest 对齐显示）。GitHub Pages 没有保存接口，只能加载仓库里自带的这几个。
+**从目录加入：**幕二搜索框读取同源 `payloads/payload_map.js`。自建主机能联网时回源 <http://45.56.67.85/payloads/payload_map.js>，失败用仓库快照；GitHub Pages 使用快照。内置的几项会混在搜索结果里，删掉后可以再加回来，用的是本站已有的文件。
+
+**从 GitHub 发布页安装：**也可以直接把发布页地址粘进搜索框（如 `https://github.com/EchoStretch/kstuff-ng/releases`），本站代取该仓库最新发行版（也认 `/releases/tag/vX.Y`、`/releases/latest`、`/tree/vX.Y`），列出其中的 `.elf/.bin` 附件，点「加入」下载到 `payloads/library/` 并进列表。附件与内置 ELF 同名时会换名保存（如 kstuff-ng 的 `kstuff.elf` 存为 `kstuff-ng.elf`），避免误覆盖内置条目；附件名里带版本号的，会推出附件模板，之后「更新版本」会自动检查同仓库的新发行版并写回原文件。GitHub 代取需要自建主机（serve.py / NAS / Windows host）；GitHub Pages 静态托管没有这个接口。
+
+**payloads 按需下载**：仓库只自带提权链（`payloads/elfldr-ps5-1360.elf`、`kexp_2026_05_25.bin`——目录站没有这两个，删了站就废）与目录快照（`payload_map.js`）。其余组件（kstuff、ftpsrv、panplay、deadzone、ShadowMountPlus、websrv 及目录站列出的其他 ELF）在本站首次被请求时自动拉取并缓存到 `payloads/`：内置组件取 GitHub Latest Release（ghfast/Clash 镜像回退），其余取目录站；`library/` 下的拉取会顺带记录版本号。首次加载某组件会多等几秒到几十秒，之后走本地缓存。静态托管（GitHub Pages）没有按需能力：先 `python scripts/sync_payloads.py --sync` 填充 `payloads/`，再提交推送。
+
+**更新版本**：点幕二的「更新版本」逐项对照（目录条目查目录、声明了发行版的查 GitHub latest），以本站 `library/` 旁 manifest（`.psx-installed.json`）为准：远端有新版本且**服务器还没有**时才下载；服务器已是目标版本、只是浏览器里版本号旧，则**只同步 localStorage**（打开页面时也会先拉一次 manifest 对齐显示）。
 
 **更新 panplay**：`python scripts/sync_panplay.py --readme`
 
-**检查/同步全部 payload**（对照各仓库 GitHub Latest Release，默认 gh-proxy）：
+**检查/同步全部 payload**（对照各仓库 GitHub Latest Release；GitHub 加速统一在 `scripts/github_fetch.py`：文件下载 ghfast.top → gh-proxy.com → 本机 Clash → 直连，API 直连 → gh-proxy.com；可用 `GH_PROXY` 追加镜像（逗号分隔）、`psx.local.env` 配置本机代理，参考 `psx.local.env.example`）：
 
 ```bash
 python scripts/sync_payloads.py --check
@@ -47,14 +53,14 @@ python scripts/sync_payloads.py --sync
 
 ### 方式一：一站式页面（推荐）
 
-1. 用 GitHub Pages 或局域网托管本仓库（见下），PS5 浏览器打开 `index.html`。
+1. 用 GitHub Pages 或局域网托管本仓库（见下），PS5 浏览器打开 `index.html`。PS5 的 DNS 指向自建主机可开启**防升级拦截**与「用户指南」直达入口，配置见下方 [DNS 屏蔽与 PS5 网络配置](#dns-屏蔽与-ps5-网络配置)。
 2. 页面分两幕：**幕一「破解」**在 PS5 且固件可用时显示「开始提权」。点击后先做 WebKit，再连一次 `127.0.0.1:9021`。已经在监听就直接进入加载；没通才走与 [Relapse-Exploit](https://github.com/ntfargo/Relapse-Exploit) 相同的内核链，拉起 elfldr。刷新页面后 elfldr 还在时，再点同一按钮会走前一条。
 3. 提权前即可在幕二调整顺序、勾选，或搜索并把 ELF 存进本站，选择记在本机。日志出现 `elfldr is listening on port 9021` 后，幕二出现「一键加载」。点击后按勾选顺序加载（默认 `kstuff → ftpsrv → deadzone → panplay`）。页面用同源 fetch 读 ELF，经 ROP 直写 `127.0.0.1:9021`（不再让 elfldr 自己拉 HTTP URL）。
 4. 默认链跑完后 FTP 连 `<PS5 IP>:2121` 传文件，浏览器打开 `http://<PS5 IP>:8734` 使用盘游，手柄漂移在 `http://<PS5 IP>:8089` 校准。ShadowMountPlus、websrv 从搜索加入后再用。
 
 ### 方式二：PC 手动发送
 
-页面跑完漏洞链后，用 PC 向主机 9021 端口发送（文件可在页面「文件下载」区或本仓库 `payloads/` 直接下载）：
+页面跑完漏洞链后，用 PC 向主机 9021 端口发送（文件不再随仓库分发：跑一次 `python scripts/sync_payloads.py --sync` 填充 `payloads/`，或从自建主机 `http://本机IP/payloads/<文件>` 直接下载）：
 
 ```bash
 # Linux / macOS（IP 换成你的 PS5）
@@ -70,9 +76,37 @@ Windows 可用 [etaHEN 仓库](https://github.com/etaHEN/etaHEN) 的 `send_paylo
 
 ### 托管
 
-- **GitHub Pages**：Fork/推送到你的仓库 → Settings → Pages → 选择 main 分支 → 用 `https://<用户名>.github.io/psx/` 访问。
-- **局域网（Windows 一体化）**：双击 `start-host.bat`（或 `python serve.py`）——一个进程全包：HTTP 80 站点 + HTTPS 443 用户指南入口（自动证书）+ DNS 53（索尼域名全拦、manuals 劫持；例外放行 `store.playstation.com` / `image.api.playstation.com` 供商店元数据与封面抓取）。需放行防火墙 53/80/443；若 53 被占多为 Windows 的 ICS/移动热点（管理员执行 `net stop sharedaccess` 释放，或在 services.msc 禁用 Internet Connection Sharing），代理客户端（Clash/mihomo）的 DNS 监听也会占 53。PS5 DNS 首选填电脑 IP 即启用拦截+指南入口。
+- **GitHub Pages**：先 `python scripts/sync_payloads.py --sync` 填充 `payloads/`（静态托管没有按需下载，仓库只自带提权链与目录快照）→ Fork/推送到你的仓库 → Settings → Pages → 选择 main 分支 → 用 `https://<用户名>.github.io/psx/` 访问。
+- **局域网（Windows 一体化）**：双击 `start-host.bat`（或 `python serve.py`）——一个进程全包：HTTP 80 站点 + HTTPS 443 用户指南入口（自签证书 `certs/`，随仓库分发、故意入库：PS5 端点「用户指南」时浏览器弹证书警告属正常，点继续即可）+ DNS 53（索尼域名全拦、manuals 劫持；例外放行 `store.playstation.com` / `image.api.playstation.com` 供商店元数据与封面抓取）。需放行防火墙 53/80/443；若 53 被占多为 Windows 的 ICS/移动热点（管理员执行 `net stop sharedaccess` 释放，或在 services.msc 禁用 Internet Connection Sharing），代理客户端（Clash/mihomo）的 DNS 监听也会占 53。PS5 DNS 首选填电脑 IP 即启用拦截+指南入口。
 - **NAS 全套自托管（推荐）**：见 [selfhost/README.md](selfhost/README.md)——dnsmasq + nginx 容器（QNAP Container Station/macvlan），DNS 接管「用户指南」入口直达本页，并屏蔽索尼更新域名防手滑升级，不依赖任何公共 exploit DNS。NAS 不方便 SSH 的用 [selfhost/onefile/ 单文件版](selfhost/onefile/README.md)：一个 YAML 粘贴即部署。
+
+## DNS 屏蔽与 PS5 网络配置
+
+自建主机（serve.py / NAS）会顺带接管 PS5 的 DNS（UDP 53），这是**防手滑升级**的关键，也是「用户指南」入口能直达本站的前提：
+
+| 域名 | 行为 | 目的 |
+| --- | --- | --- |
+| `manuals.playstation.net`（含子域） | **劫持 → 主机 IP** | PS5 设置里点「用户指南」直接打开本站 |
+| `playstation.net` / `playstation.com` / `sony.com` / `sony.net` / `psn.com` / `scea.com` / `sonyinteractive.com` / `sonyentertainmentnetwork.com`（含全部子域） | **NXDOMAIN（解析失败）** | 系统更新、PSN、遥测/上报全部连不出去，防止手滑升级 |
+| `store.playstation.com` / `image.api.playstation.com` | 例外放行，正常解析 | 商店页中文信息与游戏封面正常显示 |
+| 其余域名 | 正常转发上游 DNS | PS5 浏览其他网站不受影响，只拦索尼系 |
+
+拦截规则在 `serve.py` 顶部（`BLOCKED_SUFFIXES` / `ALLOWED_DOMAINS`），NAS 部署对应 `selfhost/ps5-dnsmasq.conf`（规则一致）。
+
+### PS5 端配置（一次性）
+
+1. PS5：**设置 → 网络 → 设定互联网连接** → 选中正在用的 Wi-Fi / 有线 → **高级设定**
+2. **DNS 设置 → 手动**
+3. **首选 DNS**：填主机 IP（Windows 电脑或 NAS 容器的内网 IP，serve.py 启动横幅会打印；NAS 见 selfhost 说明）；**备用 DNS 留空**——留空才能保证索尼域名一定走本机拦截，填了备用会被绕过
+4. 其余项（IP 地址设定：自动 / MTU：自动 / 代理服务器：不使用）保持默认 → 确定
+5. 验证：PS5 打开 **设置 → 用户指南**，应直接进到本站页面（自签证书警告点继续）；同时 serve.py 控制台出现 `[dns] manuals.playstation.net -> 主机IP  (指南入口…)` 日志
+
+### 注意事项
+
+- **拦截只在本站运行时生效**。主机关闭后 PS5 仍指向它：索尼域名连不上（更新被彻底阻断），其他网站也会 DNS 超时——想临时恢复 PS5 上网，把 PS5 的 DNS 改回「自动」即可
+- 53 端口被占则拦截不生效：Windows 常见于 ICS/移动热点（管理员执行 `net stop sharedaccess`）或 Clash 等代理客户端的 DNS 监听
+- PS5 想主动升级系统：临时把 DNS 改回「自动」，升级完再改回来
+- GitHub Pages 静态托管没有 DNS 功能；防升级与「用户指南」入口只在自建主机（serve.py / NAS）上有效
 
 ## 游戏镜像（ShadowMountPlus）
 
