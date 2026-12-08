@@ -3,7 +3,7 @@
 
 目录条目来自 http://45.56.67.85/payloads/payloads/<文件名>。
 带 GitHub 发行版的条目（panplay）向 api.github.com 查 latest，再从
-github.com 的 release 下载。优先 GH_PROXY，失败再试原站（与 sync_payloads 一致）。
+github.com 的 release 下载。加速策略见 scripts/github_fetch.py（psx.local.env）。
 页面和 elfldr 都不访问这些站点：elfldr 只拿本站 /payloads/library/ 下的副本。
 kstuff.elf / ftpsrv.elf / panplay.elf 这三个保存名要和 src/elfplan.js 一致。
 """
@@ -21,6 +21,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
+import github_fetch
+
 CATALOG_ELF_ROOT = "http://45.56.67.85/payloads/payloads/"
 MAX_BYTES = 32 * 1024 * 1024
 NAME = re.compile(r"^[A-Za-z0-9._-]+\.(elf|bin)$")
@@ -32,48 +34,12 @@ RESERVED = {
     "payload_map.js",
 }
 PINNED = {"kstuff.elf", "ftpsrv.elf", "panplay.elf"}
-DEFAULT_GH_PROXY = "https://gh-proxy.com/"
+# 内置 ELF 的文件名。发行版附件与这些同名时（如 kstuff-ng 发布的 kstuff.elf），
+# 允许换个名字存进 library，避免被前端误当成内置条目。
+BUILTIN_FILES = {"kstuff.elf", "ftpsrv.elf", "panplay.elf", "ps5-dualsense-deadzone.elf"}
 
 
-def _proxy_prefix():
-    raw = os.environ.get("GH_PROXY", DEFAULT_GH_PROXY).strip()
-    if not raw:
-        return ""
-    return raw if raw.endswith("/") else raw + "/"
-
-
-def _github_mirror_urls(url):
-    seen = set()
-    out = []
-    prefix = _proxy_prefix()
-    if prefix:
-        out.append(prefix + url)
-    if not prefix or prefix != DEFAULT_GH_PROXY:
-        out.append(DEFAULT_GH_PROXY + url)
-    out.append(url)
-    deduped = []
-    for candidate in out:
-        if candidate not in seen:
-            seen.add(candidate)
-            deduped.append(candidate)
-    return deduped
-
-
-def github_open(url, timeout, headers):
-    """优先 GH_PROXY，再 GitHub 原站。不走环境变量里的 HTTP 代理。"""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    candidates = _github_mirror_urls(url)
-    last = None
-    for candidate in candidates:
-        req = urllib.request.Request(candidate, headers=headers)
-        try:
-            return opener.open(req, timeout=timeout)
-        except Exception as error:
-            last = error
-    raise OSError(last)
-
-
-def _local_target(remote_name, save_name):
+def _local_target(remote_name, save_name, library_dir=None):
     remote_name = str(remote_name or "")
     if not NAME.fullmatch(remote_name) or remote_name in RESERVED:
         raise ValueError("非法 payload 文件名")
@@ -81,7 +47,16 @@ def _local_target(remote_name, save_name):
     if not NAME.fullmatch(local_name) or local_name in RESERVED:
         raise ValueError("非法 payload 文件名")
     if local_name != remote_name and local_name not in PINNED:
-        raise ValueError("非法 payload 文件名")
+        if remote_name in BUILTIN_FILES:
+            pass  # 内置同名附件换名保存，避免覆盖内置条目
+        else:
+            # 发行版附件名带版本号（如 kstuff-ng-1.3.0.elf），更新时要求写回 library
+            # 里已有的旧文件名（kstuff-ng-1.2.3.elf）：只允许覆盖已存在的本站文件。
+            if library_dir is None:
+                raise ValueError("非法 payload 文件名")
+            existing = os.path.join(os.path.realpath(library_dir), local_name)
+            if not os.path.isfile(existing):
+                raise ValueError("非法 payload 文件名")
     return local_name
 
 
@@ -95,7 +70,7 @@ def _library_file(library_dir, local_name):
 
 
 def _store_response(library_dir, remote_name, save_name, refresh, open_response):
-    local_name = _local_target(remote_name, save_name)
+    local_name = _local_target(remote_name, save_name, library_dir)
     library_real, final = _library_file(library_dir, local_name)
     if os.path.isfile(final) and not refresh:
         return local_name, os.path.getsize(final)
@@ -140,12 +115,16 @@ def save_catalog_payload(library_dir, remote_name, save_name=None, refresh=False
     return _store_response(library_dir, remote_name, save_name, refresh, open_response)
 
 
-def latest_release(repo):
+def latest_release(repo, tag=""):
     repo = str(repo or "")
     if not REPO_NAME.fullmatch(repo):
         raise ValueError("非法仓库")
-    url = "https://api.github.com/repos/%s/releases/latest" % repo
-    with github_open(url, 20, {
+    tag = str(tag or "").strip()
+    if tag and not TAG_NAME.fullmatch(tag):
+        raise ValueError("没有发行版")
+    path = "releases/tags/%s" % quote(tag) if tag else "releases/latest"
+    url = "https://api.github.com/repos/%s/%s" % (repo, path)
+    with github_fetch.github_open(url, 20, {
         "Accept": "application/vnd.github+json",
         "User-Agent": "psx-payload",
     }) as resp:
@@ -173,7 +152,7 @@ def save_github_release(library_dir, repo, tag, asset, save_name=None, refresh=F
     url = "https://github.com/%s/releases/download/%s/%s" % (repo, quote(tag), quote(str(asset or "")))
 
     def open_response():
-        return github_open(url, 90, {"User-Agent": "psx-payload", "Accept": "*/*"})
+        return github_fetch.github_open(url, 90, {"User-Agent": "psx-payload", "Accept": "*/*"})
 
     return _store_response(library_dir, asset, save_name, refresh, open_response)
 
@@ -233,6 +212,14 @@ def _parse_fetch_query(qs):
     return remote, save, refresh, repo, tag, target_ver
 
 
+def _validate_fetch_query(library_dir, remote, save, repo, tag):
+    """在主线程校验参数，避免后台任务才报错。"""
+    _local_target(remote, save or None, library_dir)
+    if repo:
+        if not REPO_NAME.fullmatch(str(repo or "")) or not TAG_NAME.fullmatch(str(tag or "")):
+            raise ValueError("非法 payload 文件名")
+
+
 def _run_fetch(library_dir, remote, save, refresh, repo, tag, target_ver):
     if repo:
         name, size = save_github_release(library_dir, repo, tag, remote, save, refresh)
@@ -280,11 +267,7 @@ def _job_worker(job_id, library_dir, remote, save, refresh, repo, tag, target_ve
 
 def start_payload_fetch_job(library_dir, qs):
     remote, save, refresh, repo, tag, target_ver = _parse_fetch_query(qs)
-    # 在主线程校验参数，避免后台任务才报错。
-    _local_target(remote, save or None)
-    if repo:
-        if not REPO_NAME.fullmatch(str(repo or "")) or not TAG_NAME.fullmatch(str(tag or "")):
-            raise ValueError("非法 payload 文件名")
+    _validate_fetch_query(library_dir, remote, save, repo, tag)
     job_id = secrets.token_hex(8)
     with _jobs_lock:
         _purge_old_jobs()
@@ -524,8 +507,7 @@ def self_test():
         if name != "etaHEN.elf" or not os.path.isfile(os.path.join(directory, "etaHEN.elf")):
             raise SystemExit("extra save failed")
 
-        global github_open
-        previous_open = github_open
+        previous_open = github_fetch.github_open
 
         def fake_open(url, timeout, headers):
             if url.endswith("/releases/latest"):
@@ -534,11 +516,17 @@ def self_test():
                     "assets": [{"name": "panplay-v0.17.0-ps5.elf", "size": 24}],
                 }).encode("utf-8")
                 return Body(payload)
+            if url.endswith("/releases/tags/v0.16.0"):
+                payload = json.dumps({
+                    "tag_name": "v0.16.0",
+                    "assets": [{"name": "panplay-v0.16.0-ps5.elf", "size": 12}],
+                }).encode("utf-8")
+                return Body(payload)
             if "/releases/download/" in url:
                 return Body(b"\x7fELF" + b"\x02" * 20)
             raise AssertionError(url)
 
-        github_open = fake_open
+        github_fetch.github_open = fake_open
         try:
             try:
                 latest_release("https://evil.example")
@@ -551,6 +539,9 @@ def self_test():
                 raise SystemExit("release parse failed")
             if info["assets"][0]["name"] != "panplay-v0.17.0-ps5.elf":
                 raise SystemExit("asset missing")
+            tagged = latest_release("cnwinds/pan-play", "v0.16.0")
+            if tagged["tag"] != "v0.16.0" or tagged["assets"][0]["name"] != "panplay-v0.16.0-ps5.elf":
+                raise SystemExit("tagged release parse failed")
             name, size = save_github_release(
                 directory, "cnwinds/pan-play", "v0.17.0",
                 "panplay-v0.17.0-ps5.elf", "panplay.elf", True,
@@ -560,8 +551,74 @@ def self_test():
             with open(os.path.join(directory, "panplay.elf"), "rb") as fh:
                 if fh.read(4) != b"\x7fELF":
                     raise SystemExit("github bytes mismatch")
+
+            # 发行版附件名带版本号时，更新要求写回 library 已有的旧文件名。
+            old = os.path.join(directory, "kstuff-ng-1.2.3.elf")
+            with open(old, "wb") as fh:
+                fh.write(b"\x7fELF" + b"\x03" * 8)
+            name, size = save_github_release(
+                directory, "EchoStretch/kstuff-ng", "v1.3.0",
+                "kstuff-ng-1.3.0.elf", "kstuff-ng-1.2.3.elf", True,
+            )
+            if name != "kstuff-ng-1.2.3.elf" or size != 24:
+                raise SystemExit("release update save failed")
+            with open(old, "rb") as fh:
+                if fh.read(4) != b"\x7fELF":
+                    raise SystemExit("release update bytes mismatch")
+            try:
+                save_github_release(
+                    directory, "EchoStretch/kstuff-ng", "v1.3.0",
+                    "kstuff-ng-1.3.0.elf", "not-installed.elf", True,
+                )
+            except ValueError:
+                pass
+            else:
+                raise SystemExit("rename to missing file accepted")
+
+            # 附件与内置 ELF 同名时允许换名保存（kstuff-ng 发布的 kstuff.elf）。
+            name, size = save_github_release(
+                directory, "EchoStretch/kstuff-ng", "v1.04",
+                "kstuff.elf", "kstuff-ng.elf", True,
+            )
+            if name != "kstuff-ng.elf" or size != 24:
+                raise SystemExit("builtin-name alias save failed")
+            with open(os.path.join(directory, "kstuff-ng.elf"), "rb") as fh:
+                if fh.read(4) != b"\x7fELF":
+                    raise SystemExit("builtin-name alias bytes mismatch")
         finally:
             github_open = previous_open
+
+        # github_fetch 候选：发行包镜像（ghfast 优先）→ 代理 → 直连；API 直连优先、不走 ghfast。
+        os.environ.pop("GH_PROXY", None)
+        os.environ.pop("PSX_HTTP_PROXY", None)
+        os.environ.pop("HTTP_PROXY", None)
+        os.environ.pop("HTTPS_PROXY", None)
+        os.environ.pop("http_proxy", None)
+        os.environ.pop("https_proxy", None)
+        github_fetch._env_loaded = True  # 忽略 psx.local.env，只看进程环境
+        direct = "https://github.com/a/b/releases/download/v1/x.elf"
+        plan = github_fetch.fetch_candidates(direct)
+        if not plan[0][0].startswith(github_fetch.DEFAULT_RELEASE_MIRRORS[0]) or plan[0][1]:
+            raise SystemExit("release mirror should come first")
+        if plan[-1] != (direct, False):
+            raise SystemExit("direct fallback missing")
+        api_plan = github_fetch.fetch_candidates("https://api.github.com/repos/a/b/releases/latest")
+        if api_plan[0] != ("https://api.github.com/repos/a/b/releases/latest", False):
+            raise SystemExit("api should try direct first")
+        if any(c[0].startswith("https://ghfast.top/") for c in api_plan):
+            raise SystemExit("api must not use ghfast")
+        os.environ["GH_PROXY"] = "https://mirror.example/, https://ghfast.top"
+        plan = github_fetch.fetch_candidates(direct)
+        if plan[0][0] != "https://mirror.example/" + direct:
+            raise SystemExit("GH_PROXY override wrong")
+        api_plan = github_fetch.fetch_candidates("https://api.github.com/repos/a/b/releases/latest")
+        api_mirror_urls = [c[0] for c in api_plan if "/" not in c[0].replace("https://", "", 1).split("/")[0]]
+        if any(u.startswith("https://ghfast.top/") for u in api_mirror_urls):
+            raise SystemExit("api must skip ghfast even from GH_PROXY")
+        if not any(u.startswith("https://mirror.example/") for u in api_mirror_urls):
+            raise SystemExit("api should keep usable env mirrors")
+        os.environ.pop("GH_PROXY", None)
+
         print("payload_store ok")
     finally:
         urllib.request.urlopen = original

@@ -1,2 +1,4 @@
 __pycache__/
 payloads/library/
+certs/
+psx.local.env

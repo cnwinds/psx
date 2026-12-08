@@ -11,6 +11,7 @@ PS5 侧设置：手动 DNS 首选填本机 IP，备用留空。
 
 import json
 import os
+import re
 import socket
 import ssl
 import struct
@@ -30,6 +31,8 @@ HTTP_PORT = 80
 HTTPS_PORT = 443
 UPSTREAMS = ["223.5.5.5", "119.29.29.29"]   # 放行域名的上游解析（阿里/腾讯）
 CATALOG_MAP_URL = "http://45.56.67.85/payloads/payload_map.js"
+CATALOG_ELF_ROOT = "http://45.56.67.85/payloads/payloads/"
+MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
 TTL = 300
 # 索尼域名全拦（NXDOMAIN）
 BLOCKED_SUFFIXES = (
@@ -56,6 +59,14 @@ KEY = os.path.join(ROOT, "certs", "key.pem")
 LIBRARY_DIR = os.path.join(ROOT, "payloads", "library")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from payload_store import latest_release, serve_payload_ack, serve_payload_fetch, serve_payload_installed, serve_payload_job
+import github_fetch
+from sync_payloads import SPECS as _SYNC_SPECS
+
+# 内置组件 → GitHub 发行版（与 scripts/sync_payloads.py 同源）。payloads/ 里不再自带这些二进制，
+# 本站首次被请求时按需拉取并缓存（payloads/ 只随仓库带提权链 elfldr/kexp 与目录快照）。
+REMOTE_PAYLOADS = {row["file"]: (row["repo"], row["asset"]) for row in _SYNC_SPECS}
+_PAYLOAD_FETCH_LOCK = threading.Lock()
+_PAYLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(elf|bin)$")
 
 
 def out(message):
@@ -557,6 +568,15 @@ class SiteHandler(SimpleHTTPRequestHandler):
         if fs_path != root_payloads and not fs_path.startswith(root_payloads + os.sep):
             return False
         if not os.path.isfile(fs_path):
+            # payloads/ 不再自带组件二进制：缺文件时按需拉取（GitHub Releases/目录站）并缓存。
+            # 下载/写盘异常降级为 404，不能击穿请求线程。
+            rel_name = url_path.strip("/").replace("\\", "/")
+            if rel_name.startswith("payloads/"):
+                try:
+                    fetch_remote_payload(rel_name[len("payloads/"):])
+                except Exception as error:
+                    out(f"[payload] 按需拉取 {rel_name} 异常：{error}")
+        if not os.path.isfile(fs_path):
             self.send_error(404, "payload missing")
             return True
         size = os.path.getsize(fs_path)
@@ -576,8 +596,9 @@ class SiteHandler(SimpleHTTPRequestHandler):
 
     def _api_payload_release(self, qs):
         repo = (qs.get("repo") or [""])[0]
+        tag = (qs.get("tag") or [""])[0]
         try:
-            info = latest_release(repo)
+            info = latest_release(repo, tag)
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
             return
@@ -702,8 +723,114 @@ class SiteHandler(SimpleHTTPRequestHandler):
         out(f"[web] {self.address_string()}  {fmt % args}")
 
 
+def ensure_https_cert():
+    """缺证书时用 openssl 现生成一张自签的假索尼指南证书（manuals.playstation.net）。
+    证书/私钥不入仓库，每台部署各自生成；PS5 浏览器本来就会弹自签警告。"""
+    if os.path.exists(CERT) and os.path.exists(KEY):
+        return True
+    os.makedirs(os.path.dirname(CERT), exist_ok=True)
+    cmd = [
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", KEY, "-out", CERT, "-days", "3650",
+        "-subj", "/CN=manuals.playstation.net",
+        "-addext", "subjectAltName=DNS:manuals.playstation.net",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except OSError as error:
+        out(f"[!] 本机没有 openssl，无法自动生成证书：{error}")
+        return False
+    if proc.returncode != 0:
+        out(f"[!] openssl 生成证书失败：{(proc.stderr or proc.stdout).strip()[:200]}")
+        return False
+    out("[web] 已生成自签证书 certs/（manuals.playstation.net，10 年，不入仓库）")
+    return True
+
+
+def _catalog_payload_names():
+    """payload_map.js 快照里列出的文件名（目录站按需拉取的白名单）。"""
+    try:
+        with open(os.path.join(ROOT, "payloads", "payload_map.js"), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return set()
+    return set(re.findall(r'fileName:\s*"([^"]+)"', text))
+
+
+def _download_remote_payload(base_name):
+    """按优先级拉取 payload 字节：内置组件走 GitHub Releases（镜像/Clash 回退），
+    其余走目录站（快照白名单）。返回 (data, version)，都失败返回 (None, "")。"""
+    spec = REMOTE_PAYLOADS.get(base_name)
+    if spec:
+        repo, asset_template = spec
+        try:
+            release = latest_release(repo)
+            tag = str(release.get("tag") or "")
+            version = str(release.get("version") or tag.lstrip("vV"))
+            asset = asset_template.replace("{tag}", tag)
+            data = github_fetch.download_bytes(
+                "https://github.com/%s/releases/download/%s/%s" % (repo, tag, asset),
+                user_agent="psx-lazy-payload",
+                max_bytes=MAX_PAYLOAD_BYTES,
+            )
+            if data:
+                return data, version
+        except Exception as error:
+            out(f"[payload] 按需下载 {base_name}（GitHub {repo}）失败：{error}")
+    if base_name in _catalog_payload_names():
+        try:
+            req = urllib.request.Request(
+                CATALOG_ELF_ROOT + base_name,
+                headers={"User-Agent": "psx-payload", "Accept": "*/*"},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read(MAX_PAYLOAD_BYTES + 1)
+            if data:
+                return data, ""
+        except Exception as error:
+            out(f"[payload] 按需下载 {base_name}（目录站）失败：{error}")
+    return None, ""
+
+
+def fetch_remote_payload(rel_name):
+    """payloads/ 下缺文件时按需拉取并缓存。rel_name 形如 "kstuff.elf" 或 "library/etaHEN.elf"。
+    只认 payloads/ 根与 library/ 两层；缓存后 library/ 条目会记入 manifest 版本。"""
+    base = os.path.basename(rel_name.replace("\\", "/"))
+    if not _PAYLOAD_NAME_RE.fullmatch(base):
+        return False
+    dest = os.path.join(ROOT, "payloads", *rel_name.replace("\\", "/").split("/"))
+    root = os.path.realpath(os.path.join(ROOT, "payloads"))
+    real_dir = os.path.dirname(os.path.realpath(dest))
+    if real_dir != root and real_dir != os.path.join(root, "library"):
+        return False
+    with _PAYLOAD_FETCH_LOCK:
+        if os.path.isfile(dest):
+            return True
+        data, ver = _download_remote_payload(base)
+        if not data or len(data) < 4:
+            out(f"[payload] 按需下载 {base} 失败：无有效内容")
+            return False
+        if len(data) > MAX_PAYLOAD_BYTES:
+            out(f"[payload] 按需下载 {base} 失败：超过 {MAX_PAYLOAD_BYTES // 1048576}MB 上限")
+            return False
+        if base.lower().endswith(".elf") and data[:4] != b"\x7fELF":
+            out(f"[payload] 按需下载 {base} 内容不是 ELF，丢弃")
+            return False
+        tmp = dest + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dest)
+    out(f"[payload] 已按需缓存 payloads/{rel_name.replace(os.sep, '/')}（{len(data)} 字节）")
+    if ver and rel_name.replace("\\", "/").startswith("library/"):
+        serve_payload_ack(LIBRARY_DIR, base, ver)
+    return True
+
+
 def start_server(port, use_tls):
     if use_tls:
+        if not ensure_https_cert():
+            out("[!] HTTPS 未启动：没有可用证书（HTTP 站点不受影响）。")
+            return
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(CERT, KEY)
         # PS5 打开「用户指南」入口时会反复拒绝自签证书（unknown ca），
@@ -771,8 +898,8 @@ def main():
     out("  关闭窗口即停止服务；破解期间勿让电脑休眠")
     out("=" * 54)
 
-    if not os.path.exists(CERT) or not os.path.exists(KEY):
-        out(f"[!] 缺少证书文件 {CERT} —— 用户指南(443)入口将不可用。")
+    if not ensure_https_cert():
+        out("[!] 缺少证书且无法自动生成 —— 用户指南(443)入口将不可用，HTTP 站点不受影响。")
 
     # 端口预检：绑定失败给出明确指引，而不是中途崩
     for name, port, kind in (("DNS", DNS_PORT, socket.SOCK_DGRAM),
