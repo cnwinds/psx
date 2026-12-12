@@ -65,6 +65,12 @@ from sync_payloads import SPECS as _SYNC_SPECS
 # 内置组件 → GitHub 发行版（与 scripts/sync_payloads.py 同源）。payloads/ 里不再自带这些二进制，
 # 本站首次被请求时按需拉取并缓存（payloads/ 只随仓库带提权链 elfldr/kexp 与目录快照）。
 REMOTE_PAYLOADS = {row["file"]: (row["repo"], row["asset"]) for row in _SYNC_SPECS}
+# kstuff 固定随仓库分发：仓库里的 kstuff.elf 是 1.15-dr-test3-stable（含 fPKG），
+# 而 GitHub latest 只有 1.11（无 fPKG），且 test3 没有对应的 GitHub release，
+# 目录站的 kstuff-lite.elf 也会漂移——绝不能懒拉取覆盖。
+REMOTE_PAYLOADS.pop("kstuff.elf", None)
+# 随仓库自带、永不按需下载的文件（缺失时提示从仓库恢复）：
+REPO_SHIPPED_PAYLOADS = {"kstuff.elf", "elfldr-ps5-1360.elf", "kexp_2026_05_25.bin"}
 _PAYLOAD_FETCH_LOCK = threading.Lock()
 _PAYLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.(elf|bin)$")
 
@@ -797,6 +803,9 @@ def fetch_remote_payload(rel_name):
     只认 payloads/ 根与 library/ 两层；缓存后 library/ 条目会记入 manifest 版本。"""
     base = os.path.basename(rel_name.replace("\\", "/"))
     if not _PAYLOAD_NAME_RE.fullmatch(base):
+        return False
+    if base in REPO_SHIPPED_PAYLOADS:
+        out(f"[payload] {base} 随仓库自带（kstuff test3 含 fPKG），缺失请 git checkout 恢复，不做按需下载")
         return False
     dest = os.path.join(ROOT, "payloads", *rel_name.replace("\\", "/").split("/"))
     root = os.path.realpath(os.path.join(ROOT, "payloads"))

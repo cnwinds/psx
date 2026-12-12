@@ -19,14 +19,10 @@ ELFPLAN_PATH = os.path.join(ROOT, "src", "elfplan.js")
 PAYLOAD_DIR = os.path.join(ROOT, "payloads")
 GITHUB_API = "https://api.github.com"
 
-# id 对应 elfplan.js；asset 为 release 文件名，{tag} 替换 tag_name
+# id 对应 elfplan.js；asset 为 release 文件名，{tag} 替换 tag_name。
+# 注意：kstuff 不在列表里——它的 test3 版（含 fPKG）随仓库自带（payloads/kstuff.elf），
+# GitHub latest 只有 1.11（无 fPKG），sync 会用旧版覆盖好版本。
 SPECS = [
-    {
-        "id": "kstuff",
-        "repo": "EchoStretch/kstuff-lite",
-        "file": "kstuff.elf",
-        "asset": "kstuff.elf",
-    },
     {
         "id": "ftpsrv",
         "repo": "ps5-payload-dev/ftpsrv",

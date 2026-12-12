@@ -40,7 +40,7 @@ class LazyPayloadTests(unittest.TestCase):
         self.github_fetch.download_bytes = self._old_download
         serve.latest_release = self._old_release
         serve.urllib.request.urlopen = self._old_urlopen
-        for rel in ("kstuff.elf", "library/etaHEN.elf", "../evil.elf"):
+        for rel in ("ftpsrv.elf", "library/etaHEN.elf", "../evil.elf"):
             dest = os.path.join(serve.ROOT, "payloads", *rel.split("/"))
             if os.path.exists(dest):
                 os.remove(dest)
@@ -50,13 +50,24 @@ class LazyPayloadTests(unittest.TestCase):
         self.github_fetch.download_bytes = lambda url, **kw: (
             self.calls.append(url) or elf
         )
-        self.assertTrue(serve.fetch_remote_payload("kstuff.elf"))
-        dest = os.path.join(serve.ROOT, "payloads", "kstuff.elf")
+        self.assertTrue(serve.fetch_remote_payload("ftpsrv.elf"))
+        dest = os.path.join(serve.ROOT, "payloads", "ftpsrv.elf")
         self.assertTrue(os.path.exists(dest))
         with open(dest, "rb") as fh:
             self.assertEqual(fh.read(4), b"\x7fELF")
         self.assertTrue(self.calls and self.calls[0].startswith(
-            "https://github.com/EchoStretch/kstuff-lite/releases/download/"))
+            "https://github.com/ps5-payload-dev/ftpsrv/releases/download/"))
+
+    def test_repo_shipped_kstuff_never_lazy_fetched(self):
+        # kstuff.elf 随仓库自带（test3 含 fPKG）：GitHub latest 是 1.11（无 fPKG），
+        # 绝不能懒拉取覆盖；目录站漂移同样不可信。
+        self.github_fetch.download_bytes = lambda url, **kw: (
+            self.calls.append(url) or b"\x7fELF" + b"\x09" * 100
+        )
+        self.assertFalse(serve.fetch_remote_payload("kstuff.elf"))
+        self.assertFalse(serve.fetch_remote_payload("elfldr-ps5-1360.elf"))
+        self.assertFalse(serve.fetch_remote_payload("kexp_2026_05_25.bin"))
+        self.assertEqual(self.calls, [])
 
     def test_fetch_catalog_item_from_catalog_host(self):
         elf = b"\x7fELF" + b"\x01" * 100
@@ -91,8 +102,8 @@ class LazyPayloadTests(unittest.TestCase):
 
     def test_rejects_garbage_and_unknown_names(self):
         self.github_fetch.download_bytes = lambda url, **kw: b"NOPE" + b"\x00" * 50
-        self.assertFalse(serve.fetch_remote_payload("kstuff.elf"))
-        self.assertFalse(os.path.exists(os.path.join(serve.ROOT, "payloads", "kstuff.elf")))
+        self.assertFalse(serve.fetch_remote_payload("ftpsrv.elf"))
+        self.assertFalse(os.path.exists(os.path.join(serve.ROOT, "payloads", "ftpsrv.elf")))
         # 不在白名单（GitHub SPECS + 目录快照）里的名字不下载
         self.github_fetch.download_bytes = lambda url, **kw: elf_ok()
         self.assertFalse(serve.fetch_remote_payload("totally-unknown.elf"))
